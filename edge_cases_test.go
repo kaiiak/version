@@ -1,0 +1,516 @@
+package version
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestEdgeCasesNilAndZeroValues(t *testing.T) {
+	// NewParser(nil, ...) must not panic and should behave like an empty input stream.
+	p := NewParser(nil, LooseOptions())
+	if _, err := p.ParseVersion(); !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("NewParser(nil).ParseVersion() err = %v, want ErrEmptyInput", err)
+	}
+	// Reusing an exhausted parser must return ErrEmptyInput cleanly.
+	p2 := NewParser(NewLexer("1.2.3"), LooseOptions())
+	if v, err := p2.ParseVersion(); err != nil || v.String() != "1.2.3" {
+		t.Fatalf("first ParseVersion() = (%v, %v)", v, err)
+	}
+	if _, err := p2.ParseVersion(); !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("second ParseVersion() err = %v, want ErrEmptyInput", err)
+	}
+
+	// Nil receiver UnmarshalText must return ErrNilReceiver rather than panicking.
+	var nilV *Version
+	if err := nilV.UnmarshalText([]byte("1.2.3")); !errors.Is(err, ErrNilReceiver) {
+		t.Fatalf("(*Version)(nil).UnmarshalText() = %v, want ErrNilReceiver", err)
+	}
+	var nilCS *Constraints
+	if err := nilCS.UnmarshalText([]byte(">= 1.0")); !errors.Is(err, ErrNilReceiver) {
+		t.Fatalf("(*Constraints)(nil).UnmarshalText() = %v, want ErrNilReceiver", err)
+	}
+
+	// Manually constructed Constraint with nil Version must never panic on Check.
+	target := MustParse("1.2.3")
+	for _, op := range []Operator{
+		OpEqual, OpNotEqual, OpLessThan, OpLessThanOrEqual,
+		OpGreaterThan, OpGreaterThanOrEqual, OpPessimistic, OpTilde, OpCaret,
+	} {
+		c := Constraint{Op: op}
+		if c.Check(target) {
+			t.Errorf("Constraint{Op:%s, Version:nil}.Check(%s) = true, want false", op, target)
+		}
+	}
+	// Bare wildcard with nil Version is valid and matches non-prerelease versions.
+	if !(Constraint{Op: OpWildcard}).Check(target) {
+		t.Error("Constraint{Op:OpWildcard}.Check(1.2.3) should be true")
+	}
+	if (Constraint{Op: OpNotWildcard}).Check(target) {
+		t.Error("Constraint{Op:OpNotWildcard}.Check(1.2.3) should be false")
+	}
+
+	// Zero-value &Version{} safety and reuse via UnmarshalText.
+	var zeroV Version
+	if zeroV.String() != "" || zeroV.Core().String() != "" {
+		t.Errorf("zero Version unexpected string: %q", zeroV.String())
+	}
+	if err := zeroV.UnmarshalText([]byte("1.2.3.4.5")); err != nil || zeroV.SegmentCount() != 5 {
+		t.Fatalf("UnmarshalText 5-seg failed: %v", err)
+	}
+	// Overwrite 5-segment version with 2-segment version; segBuf must rebind cleanly.
+	if err := zeroV.UnmarshalText([]byte("2.3")); err != nil || zeroV.String() != "2.3" || !zeroV.Equal(MustParse("2.3.0")) {
+		t.Fatalf("UnmarshalText overwrite 5->2 failed: %v %q", err, zeroV.String())
+	}
+}
+
+func TestEdgeCasesNumericBoundaries(t *testing.T) {
+	maxStr := strconv.FormatUint(math.MaxUint64, 10) // "18446744073709551615" (20 digits)
+	overStr := "18446744073709551616"                // MaxUint64 + 1
+
+	// Exact MaxUint64 core segment is valid in both loose and strict modes.
+	vMax, err := ParseStrict(maxStr + ".0.0")
+	if err != nil || vMax.Major() != math.MaxUint64 {
+		t.Fatalf("ParseStrict(MaxUint64.0.0) = (%v, %v)", vMax, err)
+	}
+	// MaxUint64 + 1 overflows.
+	if _, err := Parse(overStr + ".0.0"); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("Parse(MaxUint64+1) err = %v, want ErrOverflow", err)
+	}
+
+	// >19 digits with leading zeros that still fit in uint64 (loose mode only).
+	paddedOne := strings.Repeat("0", 25) + "1"
+	vPad, err := Parse(paddedOne + ".0.0")
+	if err != nil || vPad.Major() != 1 || vPad.String() != "1.0.0" {
+		t.Fatalf("Parse(000...001.0.0) = (%v, %v)", vPad, err)
+	}
+	if _, err := ParseStrict(paddedOne + ".0.0"); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("ParseStrict(000...001.0.0) err = %v, want ErrSyntax", err)
+	}
+
+	// Prerelease numeric boundaries: MaxUint64 vs MaxUint64+1 vs padded zeros.
+	pMax := MustParse("1.0.0-" + maxStr)
+	pOver := MustParse("1.0.0-" + overStr)
+	pPaddedOver := MustParse("1.0.0-00000" + overStr)
+	pSmall := MustParse("1.0.0-1")
+	pZeroPadded := MustParse("1.0.0-" + strings.Repeat("0", 30))
+
+	if !pMax.LessThan(pOver) || !pSmall.LessThan(pOver) || !pOver.Equal(pPaddedOver) {
+		t.Fatal("huge numeric prerelease comparisons inconsistent")
+	}
+	if !pZeroPadded.Equal(MustParse("1.0.0-0")) {
+		t.Fatal("30-zero prerelease should equal 1.0.0-0")
+	}
+	// Empty PrereleaseIdent trimLeadingZeros safety.
+	if trimLeadingZeros("") != "" {
+		t.Fatal("trimLeadingZeros(\"\") != \"\"")
+	}
+}
+
+func TestEdgeCasesInvalidEncodingsControlCharsAndOperators(t *testing.T) {
+	badVersions := []struct {
+		name     string
+		input    string
+		sentinel error
+	}{
+		{"NUL byte prefix", "\x001.2.3", ErrLexical},
+		{"NUL byte suffix", "1.2.3\x00", ErrLexical},
+		{"UTF-8 BOM prefix", "\uFEFF1.2.3", ErrLexical},
+		{"NBSP space", "\u00A01.2.3", ErrLexical},
+		{"Full-width space", "\u30001.2.3", ErrLexical},
+		{"Vertical tab", "\v1.2.3", ErrLexical},
+		{"Form feed", "\f1.2.3", ErrLexical},
+		{"Invalid UTF-8 bytes", string([]byte{0xff, 0xfe, '1', '.', '0'}), ErrLexical},
+		{"Negative major", "-1.2.3", ErrSyntax},
+		{"Leading plus", "+1.2.3", ErrSyntax},
+		{"Negative minor", "1.-2.3", ErrSyntax},
+		{"Negative patch", "1.2.-3", ErrSyntax},
+		{"Strict 00.0.0", "00.0.0", ErrSyntax},
+	}
+
+	for _, tc := range badVersions {
+		t.Run("Version/"+tc.name, func(t *testing.T) {
+			var err error
+			if tc.name == "Strict 00.0.0" {
+				_, err = ParseStrict(tc.input)
+			} else {
+				_, err = Parse(tc.input)
+			}
+			if !errors.Is(err, tc.sentinel) {
+				t.Errorf("Parse(%q) err = %v, want sentinel %v", tc.input, err, tc.sentinel)
+			}
+		})
+	}
+
+	badConstraints := []struct {
+		input    string
+		sentinel error
+	}{
+		{">= = 1.0", ErrSyntax},
+		{"== = 1.0", ErrSyntax},
+		{"=== 1.0", ErrSyntax},
+		{"~>> 1.0", ErrSyntax},
+		{"~~ 1.0", ErrSyntax},
+		{"^^ 1.0", ErrSyntax},
+		{"1.0 ||| 2.0", ErrLexical},
+		{"1.0,,,,2.0", ErrSyntax},
+		{"1.0 || || 2.0", ErrSyntax},
+		{"1.2., < 2.0", ErrSyntax},
+		{"v*", ErrSyntax},
+		{"vx", ErrSyntax},
+		{"-1.0.0", ErrSyntax},
+		{"+1.0.0", ErrSyntax},
+		{"\uFEFF>= 1.0", ErrLexical},
+	}
+
+	for _, tc := range badConstraints {
+		t.Run("Constraint/"+tc.input, func(t *testing.T) {
+			if c, err := ParseConstraints(tc.input); err == nil {
+				t.Errorf("ParseConstraints(%q) succeeded with %q, want error", tc.input, c)
+			} else if !errors.Is(err, tc.sentinel) {
+				t.Errorf("ParseConstraints(%q) err = %v, want sentinel %v", tc.input, err, tc.sentinel)
+			}
+		})
+	}
+}
+
+func TestEdgeCasesZeroRangesAndSortDegenerates(t *testing.T) {
+	// Zero-version boundary behavior for ~>, ~, ^, *.
+	zeroCases := []struct {
+		expr string
+		pass []string
+		fail []string
+	}{
+		{"~> 0", []string{"0.0.0", "0.9.9"}, []string{"1.0.0"}},
+		{"~> 0.0", []string{"0.0.0", "0.9.9"}, []string{"1.0.0"}},
+		{"~> 0.0.0", []string{"0.0.0", "0.0.9"}, []string{"0.1.0"}},
+		{"~0", []string{"0.0.0", "0.9.9"}, []string{"1.0.0"}},
+		{"~0.0", []string{"0.0.0", "0.0.9"}, []string{"0.1.0"}},
+		{"~0.0.0", []string{"0.0.0", "0.0.9"}, []string{"0.1.0"}},
+		{"^0", []string{"0.0.0", "0.9.9"}, []string{"1.0.0"}},
+		{"^0.0", []string{"0.0.0", "0.0.9"}, []string{"0.1.0"}},
+		{"^0.0.0", []string{"0.0.0"}, []string{"0.0.1"}},
+		{"0.*", []string{"0.0.0", "0.9.9"}, []string{"1.0.0"}},
+		{"0.0.*", []string{"0.0.0", "0.0.9"}, []string{"0.1.0"}},
+		{"0.0.0.*", []string{"0.0.0", "0.0.0.9"}, []string{"0.0.1"}},
+	}
+	for _, tc := range zeroCases {
+		cs := MustParseConstraints(tc.expr)
+		for _, v := range tc.pass {
+			if !cs.Check(MustParse(v)) {
+				t.Errorf("%q should match %s", tc.expr, v)
+			}
+		}
+		for _, v := range tc.fail {
+			if cs.Check(MustParse(v)) {
+				t.Errorf("%q should NOT match %s", tc.expr, v)
+			}
+		}
+	}
+
+	// Degenerate Sort inputs: all-equal (metadata variants), all-nil, mixed-nil, reverse-sorted, organ-pipe.
+	t.Run("SortAllEqual", func(t *testing.T) {
+		const n = 2000
+		vs := make([]*Version, n)
+		for i := range vs {
+			vs[i] = MustParse("1.0.0+build." + strconv.Itoa(i))
+		}
+		Sort(vs)
+		for i := 1; i < n; i++ {
+			if !vs[i-1].Equal(vs[i]) {
+				t.Fatalf("all-equal sort corrupted at %d", i)
+			}
+		}
+	})
+
+	t.Run("SortAllNilAndMixedNil", func(t *testing.T) {
+		allNil := make([]*Version, 64)
+		Sort(allNil)
+		for i, v := range allNil {
+			if v != nil {
+				t.Fatalf("allNil[%d] != nil", i)
+			}
+		}
+
+		mixed := make([]*Version, 64)
+		for i := 0; i < 64; i++ {
+			if i%3 == 0 {
+				mixed[i] = nil
+			} else {
+				mixed[i] = MustParse("1.0." + strconv.Itoa(64-i))
+			}
+		}
+		Sort(mixed)
+		for i := 1; i < len(mixed); i++ {
+			if Compare(mixed[i-1], mixed[i]) > 0 {
+				t.Fatalf("mixed nil sort order broken at %d: %v > %v", i, mixed[i-1], mixed[i])
+			}
+		}
+	})
+
+	t.Run("SortReverseAndOrganPipe", func(t *testing.T) {
+		const n = 500
+		rev := make([]*Version, n)
+		pipe := make([]*Version, n)
+		for i := 0; i < n; i++ {
+			rev[i] = MustParse("1.0." + strconv.Itoa(n-i))
+			if i < n/2 {
+				pipe[i] = MustParse("1.0." + strconv.Itoa(i))
+			} else {
+				pipe[i] = MustParse("1.0." + strconv.Itoa(n-i))
+			}
+		}
+		Sort(rev)
+		Sort(pipe)
+		for i := 1; i < n; i++ {
+			if rev[i-1].GreaterThan(rev[i]) {
+				t.Fatalf("reverse sort failed at %d", i)
+			}
+			if pipe[i-1].GreaterThan(pipe[i]) {
+				t.Fatalf("organ-pipe sort failed at %d", i)
+			}
+		}
+	})
+}
+
+// TestEdgeCasesThirdPartyCorpus verifies tricky real-world cases drawn from the test
+// suites of hashicorp/go-version, Masterminds/semver/v3, coreos/go-semver, and golang.org/x/mod/semver.
+func TestEdgeCasesThirdPartyCorpus(t *testing.T) {
+	// Strict-valid SemVer 2.0.0 cases (including >MaxInt32, MaxInt64, hyphenated negative-like prerelease, long metadata).
+	strictValid := []string{
+		"1.2.3-alpha.-1",
+		"1.2.3+test.01",
+		"1.2.0-x.Y.0+metadata-width-hyphen",
+		"1.2.0-7.Y.0",
+		"1.2.2147483648",
+		"1.2147483648.3",
+		"2147483648.3.0",
+		"1.4.9223372036854775807",
+		"1.2.3+meta-pre.sha.256a",
+		"1.2.3+al-pha.1Phe70CgWe050H9K1mJwRUqTNQXZRERwLOEg37wpXUb4JgzgaD5YkL52ABnoyiE",
+	}
+	for _, s := range strictValid {
+		if _, err := ParseStrict(s); err != nil {
+			t.Errorf("ParseStrict(%q) unexpected error: %v", s, err)
+		}
+	}
+
+	// Loose-valid but strict-invalid cases (Docker CalVer, single-segment CalVer, Go pseudo-version, v-prefix partial).
+	looseOnly := []string{
+		"17.03.0-ce",
+		"20221209-update-renovatejson-v4",
+		"v2.3.5-20161202202307-sha.e8fc5e5",
+		"v1-alpha.beta.gamma",
+		"v1-pre",
+		"v1+meta",
+		"v1-pre+meta",
+		"v1.2-pre",
+		"v1.2+meta",
+		"v1.2-pre+meta",
+	}
+	for _, s := range looseOnly {
+		if _, err := Parse(s); err != nil {
+			t.Errorf("Parse(%q) unexpected error: %v", s, err)
+		}
+		if _, err := ParseStrict(s); err == nil {
+			t.Errorf("ParseStrict(%q) succeeded, want error", s)
+		}
+	}
+
+	// Invalid inputs from third-party suites (hex literal, underscores, variation selector emoji, leading newline, dangling hyphen).
+	invalidBoth := []string{
+		"0x1.3.4",
+		"1.2.3x",
+		"0.88.0-11_e4e5dcabb",
+		"0.88.0+11_e4e5dcabb",
+		"1.2.3-foo☃︎",
+		"1.2.3+foo☃︎",
+		"\n1.2",
+		"\nv1.2",
+		"foo1.2.3",
+		"1.2.beta",
+		"1.21.beta",
+		"1.0-",
+		"v1.0.3-",
+	}
+	for _, s := range invalidBoth {
+		if _, err := Parse(s); err == nil {
+			t.Errorf("Parse(%q) succeeded, want error", s)
+		}
+	}
+
+	// Ordering subtleties from Masterminds/semver, coreos/go-semver, hashicorp/go-version, and x/mod/semver.
+	orderPairs := [][2]string{
+		{"0.0.0-foo", "0.0.0"},
+		{"1.0.0-beta.4", "1.0.0-beta.-2"},  // numeric 4 < alphanumeric "-2"
+		{"1.0.0-beta.-2", "1.0.0-beta.-3"}, // ASCII "-2" < "-3"
+		{"1.0.0-beta.5", "1.0.0-beta.-3"},  // numeric 5 < alphanumeric "-3"
+		{"1.2.3-5", "1.2.3-5-foo"},         // numeric < alphanumeric
+		{"1.2.3-5-Foo", "1.2.3-5-foo"},     // ASCII 'F' < 'f'
+		{"1.2.3-a.b.c.5.d.100", "1.2.3-a.b.c.10.d.5"},
+		{"1.2.3-rc.2", "1.2.3-rc.1-1-1hash"}, // numeric 2 < alphanumeric "1-1-1hash"
+		{"v3.2-rc.2", "v3.2-rc.1-1-g123"},
+		{"7.43.0-SNAPSHOT.99", "7.43.0-SNAPSHOT.103"},
+		{"7.43.0-SNAPSHOT.103", "7.43.0-SNAPSHOT.BAR"},
+		{"7.43.0-SNAPSHOT.BAR", "7.43.0-SNAPSHOT.FOO"},
+		{"v1.2.3-456", "v1.2.3-456.789"},
+		{"v1.2.3-456.789", "v1.2.3-456-789"},
+		{"v1.2.3-456-789", "v1.2.3-456a"},
+		{"v1.2.3-456a", "v1.2.3-pre"},
+		{"v1.2.3-pre", "v1.2.3-pre.1"},
+		{"v1.2.3-pre.1", "v1.2.3-zzz"},
+		{"v1.2.3-zzz", "v1.2.3"},
+	}
+	for _, pair := range orderPairs {
+		a, b := MustParse(pair[0]), MustParse(pair[1])
+		if !a.LessThan(b) || !b.GreaterThan(a) {
+			t.Errorf("expected %s < %s (got cmp=%d)", a, b, a.Compare(b))
+		}
+	}
+
+	// Prerelease and 4-segment constraint subtleties from hashicorp/go-version & Masterminds/semver.
+	constraintCases := []struct {
+		expr string
+		ver  string
+		want bool
+	}{
+		{"~> 1.0.9.5", "1.0.9.5.0", true},
+		{"~> 1.0.9.5", "1.0.9.5.1", true},
+		{"~> 1.0.9.5", "1.0.9.6", true},
+		{"~> 1.0.9.5", "1.0.9.4", false},
+		{"~> 1.0.9.5", "1.0.10.0", false},
+		{"<= 2.1.0-a", "2.0.0", true},
+		{">= 2.1.0-a", "2.1.0", true},
+		{">= 2.1.0-a", "2.1.0-beta", true},
+		{">= 2.1.0-a", "2.1.1-beta", false},
+		{"<0", "0.0.0-alpha", false},
+		{"<0-z", "0.0.0-alpha", true},
+		{">=0-0", "0.0.0-alpha", true},
+		{">=0.0.0-0", "0.0.0-alpha", true},
+	}
+	for _, tc := range constraintCases {
+		cs := MustParseConstraints(tc.expr)
+		if got := cs.Check(MustParse(tc.ver)); got != tc.want {
+			t.Errorf("Constraints(%q).Check(%q) = %v, want %v", tc.expr, tc.ver, got, tc.want)
+		}
+	}
+
+	// Out-of-bounds constraint number from hashicorp/go-version.
+	if _, err := ParseConstraints("11387778780781445675529500000000000000000"); !errors.Is(err, ErrOverflow) {
+		t.Errorf("expected ErrOverflow for huge constraint number, got %v", err)
+	}
+}
+
+func TestEdgeCasesMultiWildcardAndHyphenRanges(t *testing.T) {
+	// Multi-segment trailing wildcards & hyphen ranges.
+	cases := []struct {
+		expr string
+		ver  string
+		want bool
+	}{
+		{"*.*.*", "1.2.3", true},
+		{"x.x.x", "9.8.7", true},
+		{"!= *.*.*", "1.0.0", false},
+		{"0.x.x", "0.5.1", true},
+		{"0.x.x", "1.2.3", false},
+		{"1.x.x", "1.0.0", true},
+		{"1.x.x", "1.9.9", true},
+		{"1.x.x", "2.0.0", false},
+		{"1.*.*", "1.4.2", true},
+		{"!= 1.*.*", "1.4.2", false},
+		{"!= 1.*.*", "2.0.0", true},
+
+		// Hyphen ranges: "<lower> - <upper>" => ">= <lower>, <= <upper>"
+		{"1.0.0 - 2.0.0", "0.9.9", false},
+		{"1.0.0 - 2.0.0", "1.0.0", true},
+		{"1.0.0 - 2.0.0", "1.5.0", true},
+		{"1.0.0 - 2.0.0", "2.0.0", true},
+		{"1.0.0 - 2.0.0", "2.0.1", false},
+		{"1.0.0 - 2.0.0", "1.5.0-alpha", false},
+		{"1.0.0-alpha.1 - 1.0.0-rc.1", "1.0.0-beta.2", true},
+		{"1.0.0-alpha.1 - 1.0.0-rc.1", "1.0.0", false},
+		{"1.0.0 - 2.0.0, != 1.5.0", "1.5.0", false},
+		{"1.0.0 - 2.0.0, != 1.5.0", "1.6.0", true},
+		{"1.0.0 - 2.0.0 || 3.0.0 - 4.0.0", "2.5.0", false},
+		{"1.0.0 - 2.0.0 || 3.0.0 - 4.0.0", "3.5.0", true},
+		// No space around '-': prerelease, NOT hyphen range.
+		{"1.1-3", "1.1.0-3", true},
+		{"1.1-3", "1.1.0", false},
+	}
+
+	for _, tc := range cases {
+		cs, err := ParseConstraints(tc.expr)
+		if err != nil {
+			t.Fatalf("ParseConstraints(%q) unexpected error: %v", tc.expr, err)
+		}
+		if got := cs.Check(MustParse(tc.ver)); got != tc.want {
+			t.Errorf("Constraints(%q).Check(%q) = %v, want %v", tc.expr, tc.ver, got, tc.want)
+		}
+	}
+
+	// Invalid multi-wildcard and hyphen-range forms.
+	invalid := []struct {
+		expr     string
+		sentinel error
+	}{
+		{"1.*.", ErrSyntax},
+		{"*.", ErrSyntax},
+		{"1.*.@ ", ErrLexical},
+		{"1.*.2", ErrSyntax},
+		{"1.x.2", ErrSyntax},
+		{"*.1", ErrSyntax},
+		{"1.0.0 -", ErrSyntax},
+		{"1.0.0 -2.0.0", ErrSyntax},
+		{"1.0.0 - ", ErrSyntax},
+		{"1.0.0 - bad", ErrSyntax},
+		{"1.0.0 - 2.0.0a", ErrSyntax},
+		{"1.0.0 - 2.0.0@", ErrLexical},
+		{">= 1.0.0 - 2.0.0", ErrSyntax},
+		{"1.* - 2.0.0", ErrSyntax},
+		{"1.0.0 - 2.*", ErrSyntax},
+		{"1.0.0 - 2.0.0 - 3.0.0", ErrSyntax},
+	}
+	for _, tc := range invalid {
+		if cs, err := ParseConstraints(tc.expr); err == nil {
+			t.Errorf("ParseConstraints(%q) succeeded with %q, want error", tc.expr, cs)
+		} else if !errors.Is(err, tc.sentinel) {
+			t.Errorf("ParseConstraints(%q) err = %v, want sentinel %v", tc.expr, err, tc.sentinel)
+		}
+	}
+}
+
+func TestEdgeCasesJSONEncoding(t *testing.T) {
+	// JSON null on pointer & value fields.
+	var vp *Version
+	if err := json.Unmarshal([]byte("null"), &vp); err != nil || vp != nil {
+		t.Fatalf("json.Unmarshal(null, *Version) = (%v, %v)", vp, err)
+	}
+	// JSON wrong type and empty string.
+	var v Version
+	if err := json.Unmarshal([]byte("123"), &v); err == nil {
+		t.Error("expected error unmarshaling JSON number into Version")
+	}
+	if err := json.Unmarshal([]byte(`""`), &v); !errors.Is(err, ErrEmptyInput) {
+		t.Errorf("expected ErrEmptyInput unmarshaling empty JSON string, got %v", err)
+	}
+
+	// Constraints JSON encoding with SetEscapeHTML(false) preserves '<' and '>'.
+	cs := MustParseConstraints(">= 1.0.0, < 2.0.0")
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cs); err != nil {
+		t.Fatalf("json.Encoder.Encode failed: %v", err)
+	}
+	if got := strings.TrimSpace(buf.String()); got != `">= 1.0.0, < 2.0.0"` {
+		t.Errorf("encoded constraints = %s, want %q", got, `">= 1.0.0, < 2.0.0"`)
+	}
+	var decoded Constraints
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil || decoded.String() != cs.String() {
+		t.Fatalf("round-trip decoded = (%q, %v)", decoded.String(), err)
+	}
+}
