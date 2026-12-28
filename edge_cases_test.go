@@ -820,4 +820,69 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if got := (Constraint{Op: OpGreaterThan, Version: &Version{}}).String(); got != ">" {
 		t.Fatalf("manual OpGreaterThan with zero Version String() = %q, want \">\"", got)
 	}
+
+	// 17. Zero-value candidate &Version{} must never match any constraint (including *, = 0.0.0, < 1.0.0, != 1.0.0).
+	for _, expr := range []string{"*", "= 0.0.0", "< 1.0.0", ">= 0.0.0", "!= 1.0.0"} {
+		cs := MustParseConstraints(expr)
+		if cs.Check(zeroVer) || cs.CheckWithOptions(zeroVer, incPre) {
+			t.Errorf("Constraints(%q).Check(&Version{}) = true, want false", expr)
+		}
+		single := cs.Groups()[0][0]
+		if single.Check(zeroVer) || single.CheckWithOptions(zeroVer, incPre) {
+			t.Errorf("Constraint(%q).Check(&Version{}) = true, want false", expr)
+		}
+	}
+
+	// 18. Manually constructed wildcard with a prerelease Version must not opt into prereleases by default.
+	if wPre.Check(MustParse("1.2.0-beta")) {
+		t.Fatal("manual OpWildcard with prerelease Version must reject 1.2.0-beta under default Check")
+	}
+	if !wPre.Check(MustParse("1.2.5")) || wPre.Check(MustParse("1.3.0")) {
+		t.Fatal("manual OpWildcard with prerelease Version failed on stable versions")
+	}
+	if !wPre.CheckWithOptions(MustParse("1.2.0-beta"), incPre) {
+		t.Fatal("manual OpWildcard should match 1.2.0-beta with IncludePrerelease")
+	}
+	if nwPre.Check(MustParse("1.2.0-beta")) {
+		t.Fatal("manual OpNotWildcard with prerelease Version must reject 1.2.0-beta under default Check")
+	}
+	if nwPre.Check(MustParse("1.2.5")) || !nwPre.Check(MustParse("1.3.0")) {
+		t.Fatal("manual OpNotWildcard with prerelease Version failed on stable versions")
+	}
+	if nwPre.CheckWithOptions(MustParse("1.2.0-beta"), incPre) || !nwPre.CheckWithOptions(MustParse("1.3.0-beta"), incPre) {
+		t.Fatal("manual OpNotWildcard failed with IncludePrerelease")
+	}
+
+	// 19. Long leading-zero numeric prerelease identifiers pre-trim at parse time (no repeated O(L) scan).
+	longZeroPre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "0")
+	if !longZeroPre.Equal(MustParse("1.0.0-0")) || !longZeroPre.LessThan(MustParse("1.0.0-1")) {
+		t.Fatal("50,000-zero prerelease comparison failed")
+	}
+	if !longZeroPre.PrereleaseIdents()[0].hasExactNum() {
+		t.Fatal("expected parsed all-zero prerelease ident to use O(1) exact numeric fast path")
+	}
+	longOverPre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "18446744073709551616")
+	if !longOverPre.Equal(MustParse("1.0.0-18446744073709551616")) || !longOverPre.GreaterThan(MustParse("1.0.0-2")) {
+		t.Fatal("50,000-leading-zero overflow prerelease comparison failed")
+	}
+	if got := longOverPre.PrereleaseIdents()[0].normNum; got != "18446744073709551616" {
+		t.Fatalf("expected pre-trimmed normNum, got %q", got)
+	}
+	// Repeated constraint checks against long leading-zero prereleases stay O(1) per check.
+	manyPreConstraints := MustParseConstraints(strings.Repeat(">= 1.0.0-0, ", 500) + "< 1.0.0-z")
+	if !manyPreConstraints.Check(longZeroPre) || !manyPreConstraints.Check(longOverPre) {
+		t.Fatal("manyPreConstraints should match both longZeroPre and longOverPre")
+	}
+	// JSON round-trip of leading-zero overflow PrereleaseIdent remains accurate.
+	rawPadJSON, err := json.Marshal(longOverPre.PrereleaseIdents()[0])
+	if err != nil {
+		t.Fatalf("json.Marshal(longOverPre ident) failed: %v", err)
+	}
+	var rtPadIdent PrereleaseIdent
+	if err := json.Unmarshal(rawPadJSON, &rtPadIdent); err != nil {
+		t.Fatalf("json.Unmarshal(longOverPre ident) failed: %v", err)
+	}
+	if rtPadIdent.Compare(smallIdent) <= 0 {
+		t.Fatal("JSON round-tripped leading-zero overflow ident should remain > 2")
+	}
 }

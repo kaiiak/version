@@ -10,6 +10,7 @@ type PrereleaseIdent struct {
 	Raw       string
 	IsNumeric bool
 	Num       uint64
+	normNum   string // pre-trimmed subslice of Raw when Raw has leading zeros and Num==0
 }
 
 // String returns the raw identifier text.
@@ -18,7 +19,14 @@ func (p PrereleaseIdent) String() string {
 }
 
 func (p PrereleaseIdent) hasExactNum() bool {
-	return p.Num != 0 || p.Raw == "0"
+	return p.Num != 0 || p.normNum == "0" || p.Raw == "0"
+}
+
+func (p PrereleaseIdent) normalizedNumeric() string {
+	if p.normNum != "" {
+		return p.normNum
+	}
+	return trimLeadingZeros(p.Raw)
 }
 
 // Compare compares two prerelease identifiers according to SemVer 2.0.0 §11.4:
@@ -36,7 +44,7 @@ func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 			}
 			return 0
 		}
-		return compareNumericStrings(p.Raw, other.Raw)
+		return compareNormalizedNumericStrings(p.normalizedNumeric(), other.normalizedNumeric())
 	}
 	if p.IsNumeric {
 		return -1
@@ -53,11 +61,9 @@ func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 	return 0
 }
 
-// compareNumericStrings compares two non-negative base-10 integer strings numerically,
-// ignoring leading zeros. It handles arbitrarily large integers without allocation.
-func compareNumericStrings(a, b string) int {
-	a = trimLeadingZeros(a)
-	b = trimLeadingZeros(b)
+// compareNormalizedNumericStrings compares two base-10 non-negative integer strings
+// that have already had leading zeros stripped.
+func compareNormalizedNumericStrings(a, b string) int {
 	if len(a) < len(b) {
 		return -1
 	}

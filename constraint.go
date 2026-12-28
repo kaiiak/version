@@ -106,7 +106,7 @@ func (c Constraint) Check(v *Version) bool {
 // Range upper bounds are computed from the current Op and Version so that manually
 // constructed or mutated Constraint copies always behave consistently.
 func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
-	if v == nil {
+	if v == nil || v.segLen == 0 {
 		return false
 	}
 	if c.Version == nil {
@@ -120,7 +120,8 @@ func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 		c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(c.Op, c.Version)
 	}
 	if !opts.IncludePrerelease && len(v.prerelease) > 0 {
-		if c.Version == nil || len(c.Version.prerelease) == 0 || !c.Version.CoreEqual(v) {
+		if c.Op == OpWildcard || c.Op == OpNotWildcard ||
+			c.Version == nil || len(c.Version.prerelease) == 0 || !c.Version.CoreEqual(v) {
 			return false
 		}
 	}
@@ -554,7 +555,7 @@ func bumpVersionSegment(v *Version, idx int) ([4]uint64, []uint64, bool) {
 
 // Check reports whether v satisfies the constraint expression under default CheckOptions.
 func (cs *Constraints) Check(v *Version) bool {
-	if cs == nil || v == nil {
+	if cs == nil || v == nil || v.segLen == 0 {
 		return false
 	}
 	for i := range cs.groups {
@@ -567,7 +568,7 @@ func (cs *Constraints) Check(v *Version) bool {
 
 // CheckWithOptions reports whether v satisfies the constraint expression under opts.
 func (cs *Constraints) CheckWithOptions(v *Version, opts CheckOptions) bool {
-	if cs == nil || v == nil {
+	if cs == nil || v == nil || v.segLen == 0 {
 		return false
 	}
 	for i := range cs.groups {
