@@ -9,11 +9,12 @@ import (
 // PrereleaseIdent represents a single dot-separated identifier in a prerelease tag.
 type PrereleaseIdent struct {
 	Raw       string
-	IsNumeric bool
+	normSrc   string // Raw snapshot for which parsedNum, numValid, and leadZeros were computed
 	Num       uint64
-	normSrc   string // Raw snapshot for which Num, numValid, and normNum were computed
-	normNum   string // trimLeadingZeros(normSrc)
-	numValid  bool   // true iff normNum fits in uint64
+	parsedNum uint64 // immutable internal copy of Num derived from normSrc
+	leadZeros int    // byte offset of first non-zero digit (or last '0') in normSrc
+	IsNumeric bool
+	numValid  bool // true iff normSrc[leadZeros:] fits in uint64
 }
 
 func newNumericPrereleaseIdent(raw string) PrereleaseIdent {
@@ -21,10 +22,11 @@ func newNumericPrereleaseIdent(raw string) PrereleaseIdent {
 	num, ok := parseUintFast(norm)
 	return PrereleaseIdent{
 		Raw:       raw,
-		IsNumeric: true,
-		Num:       num,
 		normSrc:   raw,
-		normNum:   norm,
+		Num:       num,
+		parsedNum: num,
+		leadZeros: len(raw) - len(norm),
+		IsNumeric: true,
 		numValid:  ok,
 	}
 }
@@ -76,7 +78,7 @@ func isAllDigits(s string) bool {
 }
 
 func (p PrereleaseIdent) isEffectiveNumeric() bool {
-	if !p.IsNumeric {
+	if !p.IsNumeric || p.Raw == "" {
 		return false
 	}
 	if p.normSrc == p.Raw {
@@ -86,12 +88,12 @@ func (p PrereleaseIdent) isEffectiveNumeric() bool {
 }
 
 func (p PrereleaseIdent) hasExactNum() bool {
-	return p.numValid && p.normSrc == p.Raw
+	return p.numValid && p.Raw != "" && p.normSrc == p.Raw
 }
 
 func (p PrereleaseIdent) normalizedNumeric() string {
-	if p.normSrc == p.Raw && p.normNum != "" {
-		return p.normNum
+	if p.Raw != "" && p.normSrc == p.Raw {
+		return p.Raw[p.leadZeros:]
 	}
 	return trimLeadingZeros(p.Raw)
 }
@@ -108,17 +110,17 @@ func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 		oExact := other.hasExactNum()
 		switch {
 		case pExact && oExact:
-			if p.Num < other.Num {
+			if p.parsedNum < other.parsedNum {
 				return -1
 			}
-			if p.Num > other.Num {
+			if p.parsedNum > other.parsedNum {
 				return 1
 			}
 			return 0
 		case pExact:
-			return compareUintAndNumericString(p.Num, other.normalizedNumeric())
+			return compareUintAndNumericString(p.parsedNum, other.normalizedNumeric())
 		case oExact:
-			return -compareUintAndNumericString(other.Num, p.normalizedNumeric())
+			return -compareUintAndNumericString(other.parsedNum, p.normalizedNumeric())
 		default:
 			return compareNormalizedNumericStrings(p.normalizedNumeric(), other.normalizedNumeric())
 		}

@@ -865,8 +865,8 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if !longOverPre.Equal(MustParse("1.0.0-18446744073709551616")) || !longOverPre.GreaterThan(MustParse("1.0.0-2")) {
 		t.Fatal("50,000-leading-zero overflow prerelease comparison failed")
 	}
-	if got := longOverPre.PrereleaseIdents()[0].normNum; got != "18446744073709551616" {
-		t.Fatalf("expected pre-trimmed normNum, got %q", got)
+	if got := longOverPre.PrereleaseIdents()[0].normalizedNumeric(); got != "18446744073709551616" {
+		t.Fatalf("expected pre-trimmed normalizedNumeric(), got %q", got)
 	}
 	// Repeated constraint checks against long leading-zero prereleases stay O(1) per check.
 	manyPreConstraints := MustParseConstraints(strings.Repeat(">= 1.0.0-0, ", 500) + "< 1.0.0-z")
@@ -976,5 +976,34 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		}
 	}); allocs != 0 {
 		t.Fatalf("huge prerelease Compare/Check allocated %.1f allocs/op, want 0", allocs)
+	}
+
+	// 23. Mutating exported Num does not corrupt Compare (Raw remains canonical source of truth).
+	mutatedNum := MustParse("1.0.0-5").PrereleaseIdents()[0]
+	mutatedNum.Num = 100
+	if mutatedNum.Compare(ident20) >= 0 || ident20.Compare(mutatedNum) <= 0 {
+		t.Fatal("mutating PrereleaseIdent.Num corrupted comparison against 20")
+	}
+	if mutatedNum.Compare(PrereleaseIdent{Raw: "5", IsNumeric: true}) != 0 {
+		t.Fatal("mutating PrereleaseIdent.Num broke equality against manual \"5\"")
+	}
+
+	// 24. Empty PrereleaseIdent{Raw:"", IsNumeric:true} preserves strict weak ordering and transitivity.
+	zeroParsed := MustParse("1.0.0-0").PrereleaseIdents()[0]
+	zeroManual := PrereleaseIdent{Raw: "0", IsNumeric: true}
+	emptyNumeric := PrereleaseIdent{Raw: "", IsNumeric: true}
+	emptyNonNumeric := PrereleaseIdent{Raw: "", IsNumeric: false}
+	alphaIdent := PrereleaseIdent{Raw: "a", IsNumeric: false}
+	if zeroParsed.Compare(zeroManual) != 0 {
+		t.Fatal("zeroParsed should equal zeroManual")
+	}
+	if zeroParsed.Compare(emptyNumeric) >= 0 || emptyNumeric.Compare(zeroParsed) <= 0 {
+		t.Fatal("numeric 0 must be strictly less than empty Raw ident")
+	}
+	if zeroManual.Compare(emptyNumeric) >= 0 || emptyNumeric.Compare(zeroManual) <= 0 {
+		t.Fatal("manual numeric 0 must be strictly less than empty Raw ident (transitivity)")
+	}
+	if emptyNumeric.Compare(emptyNonNumeric) != 0 || emptyNumeric.Compare(alphaIdent) >= 0 {
+		t.Fatal("empty Raw ident should compare identically to empty non-numeric string")
 	}
 }
