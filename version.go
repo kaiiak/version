@@ -134,14 +134,14 @@ func trimLeadingZeros(s string) string {
 // copying a Version by value is safe.
 type Version struct {
 	segBuf        [4]uint64
+	segLen        int32
+	vPrefix       bool
 	extraSegs     []uint64
 	prerelease    []PrereleaseIdent
 	original      string
 	prereleaseRaw string
 	metadata      []string
 	metadataRaw   string
-	segLen        int32
-	vPrefix       bool
 }
 
 // Original returns the exact raw version string as originally parsed.

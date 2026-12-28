@@ -845,4 +845,31 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if _, err := ParseConstraintsWithOptions(">= 1.2@", StrictOptions()); !errors.Is(err, ErrLexical) {
 		t.Errorf("strict ParseConstraints(\">= 1.2@\") err = %v, want ErrLexical", err)
 	}
+
+	// 16. Uninitialized zero-value Version{} is strictly less than any parsed version (including 0.0.0-alpha and 0.0.0)
+	// and strictly greater than nil, preserving strict weak ordering and CoreEqual consistency.
+	z1, z2 := &Version{}, &Version{}
+	vZeroPre := MustParse("0.0.0-alpha")
+	vZero := MustParse("0.0.0")
+	var nilVer *Version
+	if Compare(nilVer, z1) != -1 || Compare(z1, nilVer) != 1 || nilVer.CoreEqual(z1) || z1.CoreEqual(nilVer) {
+		t.Fatal("nil vs zero-value Version ordering/CoreEqual broken")
+	}
+	if Compare(z1, z2) != 0 || !z1.Equal(z2) || !z1.CoreEqual(z2) {
+		t.Fatal("distinct zero-value Versions must compare equal and CoreEqual")
+	}
+	for _, parsed := range []*Version{vZeroPre, vZero, MustParse("0")} {
+		if Compare(z1, parsed) != -1 || Compare(parsed, z1) != 1 {
+			t.Errorf("zero-value Version vs %s: got (%d, %d), want (-1, 1)", parsed, Compare(z1, parsed), Compare(parsed, z1))
+		}
+		if z1.Equal(parsed) || parsed.Equal(z1) || z1.CoreEqual(parsed) || parsed.CoreEqual(z1) {
+			t.Errorf("zero-value Version must not equal or CoreEqual %s", parsed)
+		}
+	}
+	sortedWithZero := []*Version{vZero, z1, nilVer, vZeroPre, z2}
+	Sort(sortedWithZero)
+	if sortedWithZero[0] != nil || sortedWithZero[1].SegmentCount() != 0 || sortedWithZero[2].SegmentCount() != 0 ||
+		!sortedWithZero[3].Equal(vZeroPre) || !sortedWithZero[4].Equal(vZero) {
+		t.Fatalf("Sort with nil and zero-value Versions produced wrong order: %v", sortedWithZero)
+	}
 }

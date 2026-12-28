@@ -24,6 +24,8 @@ var _ Comparer = (*Version)(nil)
 //   - +1 if a > b
 //
 // A nil version is considered less than any non-nil version; two nil versions are equal.
+// An uninitialized zero-value Version is greater than nil and less than any parsed version;
+// two zero-value Versions are equal.
 func Compare(a, b *Version) int {
 	if a == b {
 		return 0
@@ -32,6 +34,15 @@ func Compare(a, b *Version) int {
 		return -1
 	}
 	if b == nil {
+		return 1
+	}
+	if a.segLen == 0 || b.segLen == 0 {
+		if a.segLen == b.segLen {
+			return 0
+		}
+		if a.segLen == 0 {
+			return -1
+		}
 		return 1
 	}
 	return compareNonNil(a, b)
@@ -128,6 +139,9 @@ func (v *Version) CoreEqual(other *Version) bool {
 		return true
 	}
 	if v == nil || other == nil {
+		return false
+	}
+	if (v.segLen == 0) != (other.segLen == 0) {
 		return false
 	}
 	if v.segBuf != other.segBuf || len(v.extraSegs) != len(other.extraSegs) {
