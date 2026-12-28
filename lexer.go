@@ -7,7 +7,8 @@ import "unicode/utf8"
 // adjacent version tokens (e.g. "v1.2.3", "1.0-alpha") from separated tokens.
 type Lexer struct {
 	input string
-	pos   int // current byte offset in input
+	pos   int    // current byte offset in input
+	epoch uint64 // incremented on Reset so attached Parsers resync their lookahead
 }
 
 // NewLexer creates a new Lexer for the given input string.
@@ -23,6 +24,7 @@ func (l *Lexer) Input() string {
 // Reset resets the lexer position back to the start of the input.
 func (l *Lexer) Reset() {
 	l.pos = 0
+	l.epoch++
 }
 
 // Tokenize scans the entire input and returns all tokens including the trailing TokenEOF.

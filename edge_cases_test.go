@@ -1006,4 +1006,82 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if emptyNumeric.Compare(emptyNonNumeric) != 0 || emptyNumeric.Compare(alphaIdent) >= 0 {
 		t.Fatal("empty Raw ident should compare identically to empty non-numeric string")
 	}
+
+	// 25. Resetting Lexer and reusing an attached Parser resyncs lookahead cleanly without panicking.
+	resetLex := NewLexer("v1.2.3-rc.1")
+	resetParser := NewParser(resetLex, LooseOptions())
+	resetLex.Reset()
+	if v, err := resetParser.ParseVersion(); err != nil || v.String() != "1.2.3-rc.1" {
+		t.Fatalf("ParseVersion after immediate Lexer.Reset() = (%v, %v)", v, err)
+	}
+	resetLex.Reset()
+	if v, err := resetParser.ParseVersion(); err != nil || v.String() != "1.2.3-rc.1" {
+		t.Fatalf("ParseVersion after post-EOF Lexer.Reset() = (%v, %v)", v, err)
+	}
+	resetCLex := NewLexer("  >= 1.0, < 2.0")
+	resetCParser := NewParser(resetCLex, LooseOptions())
+	resetCLex.Reset()
+	if cs, err := resetCParser.ParseConstraints(); err != nil || !cs.Check(MustParse("1.5.0")) || cs.Original() != "  >= 1.0, < 2.0" {
+		t.Fatalf("ParseConstraints after immediate Lexer.Reset() failed: (%v, %v)", cs, err)
+	}
+	resetCLex.Reset()
+	if cs, err := resetCParser.ParseConstraints(); err != nil || !cs.Check(MustParse("1.5.0")) {
+		t.Fatalf("ParseConstraints after post-EOF Lexer.Reset() failed: (%v, %v)", cs, err)
+	}
+
+	// 26. Non-numeric PrereleaseIdent.UnmarshalJSON validates SemVer [0-9A-Za-z-]+ syntax.
+	for _, badNonNumJSON := range []string{
+		`{"Raw":"","IsNumeric":false}`,
+		`{"Raw":"a.b","IsNumeric":false}`,
+		`{"Raw":"a_b","IsNumeric":false}`,
+		`{"Raw":"a b","IsNumeric":false}`,
+		`{"Raw":"foo☃︎","IsNumeric":false}`,
+	} {
+		var tmp PrereleaseIdent
+		if err := json.Unmarshal([]byte(badNonNumJSON), &tmp); !errors.Is(err, ErrSyntax) {
+			t.Errorf("UnmarshalJSON(%s) err = %v, want ErrSyntax", badNonNumJSON, err)
+		}
+	}
+	var validNonNum PrereleaseIdent
+	if err := json.Unmarshal([]byte(`{"Raw":"alpha-1","IsNumeric":false}`), &validNonNum); err != nil || validNonNum.Raw != "alpha-1" || validNonNum.IsNumeric {
+		t.Fatalf("UnmarshalJSON(alpha-1) = (%+v, %v)", validNonNum, err)
+	}
+
+	// 27. Manual mutations of Raw or IsNumeric keep Compare strictly consistent with Raw.
+	mutAlphaToNum := MustParse("1.0.0-alpha").PrereleaseIdents()[0]
+	mutAlphaToNum.Raw = "10"
+	if mutAlphaToNum.Compare(smallIdent) <= 0 || mutAlphaToNum.Compare(PrereleaseIdent{Raw: "10", IsNumeric: true}) != 0 {
+		t.Fatal("mutating alphanumeric Raw to \"10\" failed numeric comparison")
+	}
+	mutAlphaFlipFlag := MustParse("1.0.0-alpha").PrereleaseIdents()[0]
+	mutAlphaFlipFlag.IsNumeric = true
+	if mutAlphaFlipFlag.Compare(smallIdent) <= 0 || mutAlphaFlipFlag.Compare(PrereleaseIdent{Raw: "beta"}) >= 0 {
+		t.Fatal("mutating IsNumeric=true on \"alpha\" broke non-numeric ordering")
+	}
+	mutNumToAlpha := MustParse("1.0.0-5").PrereleaseIdents()[0]
+	mutNumToAlpha.Raw = "alpha"
+	if mutNumToAlpha.Compare(ident20) <= 0 || mutNumToAlpha.Compare(PrereleaseIdent{Raw: "beta"}) >= 0 {
+		t.Fatal("mutating numeric Raw to \"alpha\" broke non-numeric ordering")
+	}
+	if (PrereleaseIdent{Raw: "10"}).Compare(PrereleaseIdent{Raw: "2"}) <= 0 {
+		t.Fatal("manual all-digit idents without IsNumeric=true should still compare numerically")
+	}
+
+	// 28. Illegal character immediately after '-' in hyphen range returns ErrLexical.
+	for _, expr := range []string{"1.0.0 -@", "1.0.0 -中文"} {
+		if _, err := ParseConstraints(expr); !errors.Is(err, ErrLexical) {
+			t.Errorf("ParseConstraints(%q) err = %v, want ErrLexical", expr, err)
+		}
+	}
+
+	// 29. Segment count cap prevents int32 segLen overflow.
+	origMaxSegs := maxVersionSegments
+	maxVersionSegments = 5
+	defer func() { maxVersionSegments = origMaxSegs }()
+	if v, err := Parse("1.2.3.4.5"); err != nil || v.SegmentCount() != 5 {
+		t.Fatalf("Parse at exact maxVersionSegments failed: (%v, %v)", v, err)
+	}
+	if _, err := Parse("1.2.3.4.5.6"); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("Parse exceeding maxVersionSegments err = %v, want ErrOverflow", err)
+	}
 }

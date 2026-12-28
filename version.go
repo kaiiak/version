@@ -8,26 +8,37 @@ import (
 
 // PrereleaseIdent represents a single dot-separated identifier in a prerelease tag.
 type PrereleaseIdent struct {
-	Raw       string
-	normSrc   string // Raw snapshot for which parsedNum, numValid, and leadZeros were computed
-	Num       uint64
-	parsedNum uint64 // immutable internal copy of Num derived from normSrc
-	leadZeros int    // byte offset of first non-zero digit (or last '0') in normSrc
-	IsNumeric bool
-	numValid  bool // true iff normSrc[leadZeros:] fits in uint64
+	Raw           string
+	normSrc       string // Raw snapshot for which cached numeric fields were computed
+	Num           uint64
+	parsedNum     uint64 // immutable internal copy of Num derived from normSrc
+	leadZeros     int    // byte offset of first non-zero digit (or last '0') in normSrc
+	IsNumeric     bool
+	parsedNumeric bool // immutable numeric classification derived from normSrc
+	numValid      bool // true iff normSrc[leadZeros:] fits in uint64
 }
 
 func newNumericPrereleaseIdent(raw string) PrereleaseIdent {
 	norm := trimLeadingZeros(raw)
 	num, ok := parseUintFast(norm)
 	return PrereleaseIdent{
-		Raw:       raw,
-		normSrc:   raw,
-		Num:       num,
-		parsedNum: num,
-		leadZeros: len(raw) - len(norm),
-		IsNumeric: true,
-		numValid:  ok,
+		Raw:           raw,
+		normSrc:       raw,
+		Num:           num,
+		parsedNum:     num,
+		leadZeros:     len(raw) - len(norm),
+		IsNumeric:     true,
+		parsedNumeric: true,
+		numValid:      ok,
+	}
+}
+
+func newAlphanumericPrereleaseIdent(raw string) PrereleaseIdent {
+	return PrereleaseIdent{
+		Raw:           raw,
+		normSrc:       raw,
+		IsNumeric:     false,
+		parsedNumeric: false,
 	}
 }
 
@@ -37,7 +48,7 @@ func (p PrereleaseIdent) String() string {
 }
 
 // UnmarshalJSON implements json.Unmarshaler so reusing a PrereleaseIdent target
-// resets internal caches and rejects inconsistent IsNumeric/Raw combinations.
+// resets internal caches and validates SemVer 2.0.0 prerelease syntax and IsNumeric consistency.
 func (p *PrereleaseIdent) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Raw       string `json:"Raw"`
@@ -46,6 +57,9 @@ func (p *PrereleaseIdent) UnmarshalJSON(data []byte) error {
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
+	}
+	if !isValidPrereleaseRaw(raw.Raw) {
+		return newParseError(raw.Raw, 0, len(raw.Raw), ErrSyntax, "invalid prerelease identifier %q", raw.Raw)
 	}
 	allDigits := isAllDigits(raw.Raw)
 	if raw.IsNumeric {
@@ -58,31 +72,35 @@ func (p *PrereleaseIdent) UnmarshalJSON(data []byte) error {
 	if allDigits {
 		return newParseError(raw.Raw, 0, len(raw.Raw), ErrSyntax, "all-digit prerelease identifier %q must have IsNumeric=true", raw.Raw)
 	}
-	*p = PrereleaseIdent{
-		Raw:       raw.Raw,
-		IsNumeric: false,
-	}
+	*p = newAlphanumericPrereleaseIdent(raw.Raw)
 	return nil
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
+func isValidPrereleaseRaw(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !isDigit(b) && !isLetter(b) && b != '-' {
+			return false
+		}
 	}
+	return len(s) > 0
+}
+
+func isAllDigits(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if !isDigit(s[i]) {
 			return false
 		}
 	}
-	return true
+	return len(s) > 0
 }
 
 func (p PrereleaseIdent) isEffectiveNumeric() bool {
-	if !p.IsNumeric || p.Raw == "" {
+	if p.Raw == "" {
 		return false
 	}
 	if p.normSrc == p.Raw {
-		return true
+		return p.parsedNumeric
 	}
 	return isAllDigits(p.Raw)
 }

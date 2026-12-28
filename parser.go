@@ -1,5 +1,11 @@
 package version
 
+import "math"
+
+// maxVersionSegments caps parsed core segments so int32 segLen can never overflow.
+// Declared as a package variable so unit tests can exercise the limit without multi-GB inputs.
+var maxVersionSegments int32 = math.MaxInt32
+
 // ParseOptions configures how version strings are validated during parsing.
 type ParseOptions struct {
 	// AllowVPrefix allows an optional leading "v" or "V" prefix (e.g. "v1.2.3").
@@ -34,12 +40,13 @@ func StrictOptions() ParseOptions {
 
 // Parser parses version strings and version constraint expressions from a Lexer token stream.
 type Parser struct {
-	lexer *Lexer
-	local Lexer
-	input string
-	opts  ParseOptions
-	cur   Token
-	peek  Token
+	lexer      *Lexer
+	lexerEpoch uint64
+	local      Lexer
+	input      string
+	opts       ParseOptions
+	cur        Token
+	peek       Token
 }
 
 // NewParser constructs a Parser backed by the given Lexer and ParseOptions.
@@ -49,14 +56,24 @@ func NewParser(lexer *Lexer, opts ParseOptions) *Parser {
 		lexer = NewLexer("")
 	}
 	p := &Parser{
-		lexer: lexer,
-		input: lexer.Input(),
-		opts:  opts,
+		lexer:      lexer,
+		lexerEpoch: lexer.epoch,
+		input:      lexer.Input(),
+		opts:       opts,
 	}
 	// Prime the 2-token lookahead window.
 	p.advance()
 	p.advance()
 	return p
+}
+
+// syncLexer resynchronizes the lookahead window if the backing Lexer was reset externally.
+func (p *Parser) syncLexer() {
+	if p.lexer != nil && p.lexerEpoch != p.lexer.epoch {
+		p.lexerEpoch = p.lexer.epoch
+		p.cur = p.lexer.NextToken()
+		p.peek = p.lexer.NextToken()
+	}
 }
 
 func (p *Parser) advance() {
@@ -114,6 +131,7 @@ func MustParseStrict(s string) *Version {
 // ParseVersion parses a single standalone version from the parser's token stream.
 // The entire stream must be consumed; any leading/trailing whitespace or extra tokens fail.
 func (p *Parser) ParseVersion() (*Version, error) {
+	p.syncLexer()
 	if p.input == "" || p.cur.Type == TokenEOF {
 		return nil, newParseError(p.input, p.cur.Pos, 0, ErrEmptyInput, "empty version string")
 	}
@@ -232,6 +250,9 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 		seg, err = p.parseCoreSegment()
 		if err != nil {
 			return nil, false, err
+		}
+		if v.segLen >= maxVersionSegments {
+			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrOverflow, "version segment count exceeds maximum (%d)", maxVersionSegments)
 		}
 		if v.segLen < 4 {
 			v.segBuf[v.segLen] = seg
@@ -402,7 +423,7 @@ func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
 			}
 			ident = newNumericPrereleaseIdent(raw)
 		} else {
-			ident = PrereleaseIdent{Raw: raw, IsNumeric: false}
+			ident = newAlphanumericPrereleaseIdent(raw)
 		}
 
 		idents = append(idents, ident)

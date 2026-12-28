@@ -230,6 +230,7 @@ func MustParseConstraints(s string) *Constraints {
 
 // ParseConstraints parses a full constraint expression from the parser's token stream.
 func (p *Parser) ParseConstraints() (*Constraints, error) {
+	p.syncLexer()
 	startPos := p.cur.Pos
 	p.skipSpaces()
 	if p.cur.Type == TokenEOF {
@@ -295,6 +296,9 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 			p.advance()
 			if p.cur.Type == TokenEOF {
 				return constraintGroup{}, newParseError(p.input, hyphenPos, 1, ErrSyntax, "expected upper version after '-' in hyphen range")
+			}
+			if p.cur.Type == TokenIllegal {
+				return constraintGroup{}, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
 			}
 			if p.cur.Type != TokenSpace {
 				return constraintGroup{}, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "expected whitespace after '-' in hyphen range")
