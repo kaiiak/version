@@ -38,33 +38,34 @@ func Compare(a, b *Version) int {
 }
 
 func compareNonNil(a, b *Version) int {
-	if len(a.segments) <= 4 && len(b.segments) <= 4 {
-		if a.segBuf[0] != b.segBuf[0] {
-			if a.segBuf[0] < b.segBuf[0] {
-				return -1
-			}
-			return 1
+	if a.segBuf[0] != b.segBuf[0] {
+		if a.segBuf[0] < b.segBuf[0] {
+			return -1
 		}
-		if a.segBuf[1] != b.segBuf[1] {
-			if a.segBuf[1] < b.segBuf[1] {
-				return -1
-			}
-			return 1
+		return 1
+	}
+	if a.segBuf[1] != b.segBuf[1] {
+		if a.segBuf[1] < b.segBuf[1] {
+			return -1
 		}
-		if a.segBuf[2] != b.segBuf[2] {
-			if a.segBuf[2] < b.segBuf[2] {
-				return -1
-			}
-			return 1
+		return 1
+	}
+	if a.segBuf[2] != b.segBuf[2] {
+		if a.segBuf[2] < b.segBuf[2] {
+			return -1
 		}
-		if a.segBuf[3] != b.segBuf[3] {
-			if a.segBuf[3] < b.segBuf[3] {
-				return -1
-			}
-			return 1
+		return 1
+	}
+	if a.segBuf[3] != b.segBuf[3] {
+		if a.segBuf[3] < b.segBuf[3] {
+			return -1
 		}
-	} else if c := compareSegments(a.segments, b.segments); c != 0 {
-		return c
+		return 1
+	}
+	if len(a.extraSegs) != 0 || len(b.extraSegs) != 0 {
+		if c := compareSegments(a.extraSegs, b.extraSegs); c != 0 {
+			return c
+		}
 	}
 
 	if len(a.prerelease) == 0 && len(b.prerelease) == 0 {
@@ -125,10 +126,13 @@ func (v *Version) CoreEqual(other *Version) bool {
 	if v == nil || other == nil {
 		return false
 	}
-	if len(v.segments) <= 4 && len(other.segments) <= 4 {
-		return v.segBuf == other.segBuf
+	if v.segBuf != other.segBuf {
+		return false
 	}
-	return compareSegments(v.segments, other.segments) == 0
+	if len(v.extraSegs) == 0 && len(other.extraSegs) == 0 {
+		return true
+	}
+	return compareSegments(v.extraSegs, other.extraSegs) == 0
 }
 
 func compareSegments(a, b []uint64) int {

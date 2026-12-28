@@ -120,6 +120,9 @@ func (p *Parser) ParseVersion() (*Version, error) {
 		return nil, newParseError(p.input, p.cur.Pos, 0, ErrEmptyInput, "empty version string")
 	}
 	if p.cur.Type == TokenSpace {
+		if p.peek.Type == TokenEOF {
+			return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrEmptyInput, "empty version string")
+		}
 		return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected leading whitespace")
 	}
 
@@ -186,8 +189,8 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	if err != nil {
 		return nil, false, err
 	}
-	v := &Version{vPrefix: vPrefix}
-	v.segments = append(v.segBuf[:0], seg)
+	v := &Version{vPrefix: vPrefix, segLen: 1}
+	v.segBuf[0] = seg
 	endPos = p.cur.End()
 	p.advance()
 
@@ -224,13 +227,18 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 		if err != nil {
 			return nil, false, err
 		}
-		v.segments = append(v.segments, seg)
+		if v.segLen < 4 {
+			v.segBuf[v.segLen] = seg
+		} else {
+			v.extraSegs = append(v.extraSegs, seg)
+		}
+		v.segLen++
 		endPos = p.cur.End()
 		p.advance()
 	}
 
-	if !isWildcard && !p.opts.AllowArbitrarySegments && len(v.segments) != 3 {
-		return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer requires exactly 3 numeric segments, got %d", len(v.segments))
+	if !isWildcard && !p.opts.AllowArbitrarySegments && v.segLen != 3 {
+		return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer requires exactly 3 numeric segments, got %d", v.segLen)
 	}
 
 	if !isWildcard && p.cur.Type == TokenHyphen {

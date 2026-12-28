@@ -514,3 +514,96 @@ func TestEdgeCasesJSONEncoding(t *testing.T) {
 		t.Fatalf("round-trip decoded = (%q, %v)", decoded.String(), err)
 	}
 }
+
+// TestEdgeCasesReviewRegressions covers the 5 PR review findings:
+//  1. Value-copy safety of Version (no self-referencing segBuf slice).
+//  2. Manually constructed range Constraints compute upper bounds on demand.
+//  3. Constraints.Groups() returns a true deep copy isolated from mutation.
+//  4. Whitespace-only version strings return ErrEmptyInput consistently with ParseConstraints.
+//  5. Deep 5+ segment upper-bound comparisons when segBuf matches and extraSegs differs.
+func TestEdgeCasesReviewRegressions(t *testing.T) {
+	// 1. Version value-copy safety (both <=4 segments and 5+ segments).
+	v1 := MustParse("1.2.3-alpha.1+build.1")
+	vCopy := *v1
+	if err := v1.UnmarshalText([]byte("9.8.7")); err != nil {
+		t.Fatalf("v1.UnmarshalText failed: %v", err)
+	}
+	if vCopy.String() != "1.2.3-alpha.1+build.1" || vCopy.Major() != 1 || !vCopy.Equal(MustParse("1.2.3-alpha.1")) {
+		t.Fatalf("value copy corrupted after mutating original: str=%q major=%d", vCopy.String(), vCopy.Major())
+	}
+
+	v5 := MustParse("1.2.3.4.5")
+	v5Copy := *v5
+	if err := v5.UnmarshalText([]byte("9.9.9.9.9")); err != nil {
+		t.Fatalf("v5.UnmarshalText failed: %v", err)
+	}
+	if v5Copy.String() != "1.2.3.4.5" || !v5Copy.Equal(MustParse("1.2.3.4.5")) {
+		t.Fatalf("5-segment value copy corrupted: %q", v5Copy.String())
+	}
+
+	// 2. Manually constructed range Constraints must enforce upper bounds.
+	manualRangeCases := []struct {
+		c    Constraint
+		pass string
+		fail string
+	}{
+		{Constraint{Op: OpPessimistic, Version: MustParse("1.2")}, "1.9.0", "2.0.0"},
+		{Constraint{Op: OpPessimistic, Version: MustParse("1.2.3")}, "1.2.9", "1.3.0"},
+		{Constraint{Op: OpTilde, Version: MustParse("1.2.3")}, "1.2.9", "1.3.0"},
+		{Constraint{Op: OpCaret, Version: MustParse("1.2.3")}, "1.9.9", "2.0.0"},
+		{Constraint{Op: OpCaret, Version: MustParse("0.2.3")}, "0.2.9", "0.3.0"},
+		{Constraint{Op: OpWildcard, Version: MustParse("1.2")}, "1.2.9", "1.3.0"},
+		{Constraint{Op: OpNotWildcard, Version: MustParse("1.2")}, "1.3.0", "1.2.5"},
+	}
+	for _, tc := range manualRangeCases {
+		if !tc.c.Check(MustParse(tc.pass)) {
+			t.Errorf("manual %s should match %s", tc.c, tc.pass)
+		}
+		if tc.c.Check(MustParse(tc.fail)) {
+			t.Errorf("manual %s must NOT match %s", tc.c, tc.fail)
+		}
+	}
+
+	// 3. Groups() returns a true deep copy: mutating Version or slices cannot affect original Constraints.
+	orig := MustParseConstraints("~> 1.2.3.4.5.6-rc.1+meta.1")
+	groups := orig.Groups()
+	if err := groups[0][0].Version.UnmarshalText([]byte("9.9.9")); err != nil {
+		t.Fatalf("mutating copy failed: %v", err)
+	}
+	if !orig.Check(MustParse("1.2.3.4.5.7")) || orig.Check(MustParse("1.2.3.4.6.0")) {
+		t.Fatal("mutating Groups() copy corrupted original Constraints")
+	}
+	if orig.Groups()[0][0].Version.String() != "1.2.3.4.5.6-rc.1+meta.1" {
+		t.Fatalf("original Constraints Version mutated: %q", orig.Groups()[0][0].Version.String())
+	}
+	// Verify clone of nil *Version returns nil cleanly.
+	if MustParseConstraints("*").Groups()[0][0].Version != nil {
+		t.Fatal("wildcard '*' Group Version should remain nil")
+	}
+
+	// 4. Whitespace-only input returns ErrEmptyInput for both Parse and ParseStrict;
+	// leading whitespace before a version still returns ErrSyntax.
+	for _, ws := range []string{" ", "   ", "\t\r\n"} {
+		if _, err := Parse(ws); !errors.Is(err, ErrEmptyInput) {
+			t.Errorf("Parse(%q) err = %v, want ErrEmptyInput", ws, err)
+		}
+		if _, err := ParseStrict(ws); !errors.Is(err, ErrEmptyInput) {
+			t.Errorf("ParseStrict(%q) err = %v, want ErrEmptyInput", ws, err)
+		}
+	}
+	if _, err := Parse(" 1.2.3"); !errors.Is(err, ErrSyntax) {
+		t.Errorf("Parse(\" 1.2.3\") err = %v, want ErrSyntax", err)
+	}
+
+	// 5. belowUpper when v.segBuf == c.upperBuf and v.extraSegs != nil.
+	cUpper := MustParseConstraints("~> 1.2.3")
+	if cUpper.Check(MustParse("1.3.0.0.1")) {
+		t.Error("~> 1.2.3 must reject 1.3.0.0.1")
+	}
+	if cUpper.Check(MustParse("1.3.0.0.0")) {
+		t.Error("~> 1.2.3 must reject 1.3.0.0.0")
+	}
+	if !cUpper.Check(MustParse("1.2.9.9.9")) {
+		t.Error("~> 1.2.3 should match 1.2.9.9.9")
+	}
+}

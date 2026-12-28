@@ -45,6 +45,10 @@ func (op Operator) String() string {
 	return fmt.Sprintf("Operator(%d)", int(op))
 }
 
+func isRangeOp(op Operator) bool {
+	return op == OpPessimistic || op == OpTilde || op == OpCaret || op == OpWildcard || op == OpNotWildcard
+}
+
 // CheckOptions configures how version constraints are evaluated against candidate versions.
 type CheckOptions struct {
 	// IncludePrerelease disables the default SemVer prerelease opt-in guard.
@@ -61,9 +65,10 @@ type Constraint struct {
 	Original string   // original text slice for this atomic constraint
 	Pos      int      // 0-based start byte offset in the input string
 
-	upperBuf  [4]uint64
-	upperSegs []uint64
-	hasUpper  bool
+	upperBuf      [4]uint64
+	upperExtra    []uint64
+	hasUpper      bool
+	upperComputed bool
 }
 
 // String returns the canonical string representation of this constraint.
@@ -99,6 +104,10 @@ func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 	}
 	if c.Version == nil && c.Op != OpWildcard && c.Op != OpNotWildcard {
 		return false
+	}
+	if !c.upperComputed && isRangeOp(c.Op) {
+		c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(c.Op, c.Version)
+		c.upperComputed = true
 	}
 	if !opts.IncludePrerelease && len(v.prerelease) > 0 {
 		if c.Version == nil || len(c.Version.prerelease) == 0 || !c.Version.CoreEqual(v) {
@@ -140,19 +149,22 @@ func (c *Constraint) belowUpper(v *Version) bool {
 	if !c.hasUpper {
 		return true
 	}
-	if len(v.segments) <= 4 && len(c.upperSegs) <= 4 {
-		if v.segBuf[0] != c.upperBuf[0] {
-			return v.segBuf[0] < c.upperBuf[0]
-		}
-		if v.segBuf[1] != c.upperBuf[1] {
-			return v.segBuf[1] < c.upperBuf[1]
-		}
-		if v.segBuf[2] != c.upperBuf[2] {
-			return v.segBuf[2] < c.upperBuf[2]
-		}
+	if v.segBuf[0] != c.upperBuf[0] {
+		return v.segBuf[0] < c.upperBuf[0]
+	}
+	if v.segBuf[1] != c.upperBuf[1] {
+		return v.segBuf[1] < c.upperBuf[1]
+	}
+	if v.segBuf[2] != c.upperBuf[2] {
+		return v.segBuf[2] < c.upperBuf[2]
+	}
+	if v.segBuf[3] != c.upperBuf[3] {
 		return v.segBuf[3] < c.upperBuf[3]
 	}
-	return compareSegments(v.segments, c.upperSegs) < 0
+	if len(v.extraSegs) == 0 && len(c.upperExtra) == 0 {
+		return false
+	}
+	return compareSegments(v.extraSegs, c.upperExtra) < 0
 }
 
 func (c *Constraint) matchWildcardRaw(v *Version) bool {
@@ -181,7 +193,8 @@ type Constraints struct {
 //
 // Supported syntax:
 //   - Operators: =, ==, !=, <, <=, >, >=, ~>, ~, ^ (omitting operator implies =)
-//   - Wildcards: *, x, X, 1.*, 1.2.*, 1.x, 1.2.x (with optional =, ==, or !=)
+//   - Wildcards: *, x, X, *.*.*, 1.*, 1.2.x, 0.x.x (with optional =, ==, or !=)
+//   - Hyphen ranges: 1.0.0 - 2.0.0 (inclusive >= 1.0.0, <= 2.0.0)
 //   - Combinators: ',' for logical AND, '||' for logical OR (AND binds tighter than OR)
 func ParseConstraints(s string) (*Constraints, error) {
 	return ParseConstraintsWithOptions(s, LooseOptions())
@@ -290,10 +303,11 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 
 			c.Op = OpGreaterThanOrEqual
 			upperC := Constraint{
-				Op:       OpLessThanOrEqual,
-				Version:  upperV,
-				Original: strings.TrimSpace(p.input[upperPos:p.cur.Pos]),
-				Pos:      upperPos,
+				Op:            OpLessThanOrEqual,
+				Version:       upperV,
+				Original:      strings.TrimSpace(p.input[upperPos:p.cur.Pos]),
+				Pos:           upperPos,
+				upperComputed: true,
 			}
 			if len(c.Version.prerelease) > 0 || len(upperV.prerelease) > 0 {
 				g.hasPrerelease = true
@@ -421,23 +435,21 @@ func (p *Parser) parseSingleConstraint() (Constraint, bool, bool, error) {
 	}
 
 	c := Constraint{
-		Op:       op,
-		Version:  v,
-		Original: raw,
-		Pos:      startPos,
+		Op:            op,
+		Version:       v,
+		Original:      raw,
+		Pos:           startPos,
+		upperComputed: true,
 	}
-	c.upperSegs, c.hasUpper = computeUpperBound(op, v)
-	if c.hasUpper && len(c.upperSegs) <= 4 {
-		copy(c.upperBuf[:], c.upperSegs)
-	}
+	c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(op, v)
 	return c, explicitOp, isWildcard, nil
 }
 
-func computeUpperBound(op Operator, v *Version) ([]uint64, bool) {
-	if v == nil || len(v.segments) == 0 {
-		return nil, false
+func computeUpperBound(op Operator, v *Version) ([4]uint64, []uint64, bool) {
+	if v == nil || v.segLen == 0 {
+		return [4]uint64{}, nil, false
 	}
-	segs := v.segments
+	segLen := int(v.segLen)
 	switch op {
 	case OpPessimistic:
 		// ~> 1       => < 2
@@ -445,10 +457,10 @@ func computeUpperBound(op Operator, v *Version) ([]uint64, bool) {
 		// ~> 1.2.3   => < 1.3
 		// ~> 1.2.3.4 => < 1.2.4
 		bumpIdx := 0
-		if len(segs) >= 2 {
-			bumpIdx = len(segs) - 2
+		if segLen >= 2 {
+			bumpIdx = segLen - 2
 		}
-		return bumpSegment(segs, bumpIdx)
+		return bumpVersionSegment(v, bumpIdx)
 
 	case OpTilde:
 		// ~1       => < 2
@@ -456,48 +468,75 @@ func computeUpperBound(op Operator, v *Version) ([]uint64, bool) {
 		// ~1.2.3   => < 1.3
 		// ~1.2.3.4 => < 1.3
 		bumpIdx := 0
-		if len(segs) >= 2 {
+		if segLen >= 2 {
 			bumpIdx = 1
 		}
-		return bumpSegment(segs, bumpIdx)
+		return bumpVersionSegment(v, bumpIdx)
 
 	case OpCaret:
 		// Bump leftmost non-zero segment; if all zero, bump the last specified segment.
-		bumpIdx := len(segs) - 1
-		for i, s := range segs {
-			if s != 0 {
+		bumpIdx := segLen - 1
+		found := false
+		limit := segLen
+		if limit > 4 {
+			limit = 4
+		}
+		for i := 0; i < limit; i++ {
+			if v.segBuf[i] != 0 {
 				bumpIdx = i
+				found = true
 				break
 			}
 		}
-		return bumpSegment(segs, bumpIdx)
+		if !found {
+			for i, s := range v.extraSegs {
+				if s != 0 {
+					bumpIdx = 4 + i
+					break
+				}
+			}
+		}
+		return bumpVersionSegment(v, bumpIdx)
 
 	case OpWildcard, OpNotWildcard:
 		// 1.*   => < 2
 		// 1.2.* => < 1.3
-		return bumpSegment(segs, len(segs)-1)
+		return bumpVersionSegment(v, segLen-1)
 
 	default:
-		return nil, false
+		return [4]uint64{}, nil, false
 	}
 }
 
-// bumpSegment returns a new segment slice representing segs[:idx+1] incremented by 1 at idx
-// with carry propagation to prevent uint64 overflow.
-// If incrementing overflows all segments back to index 0, it returns (nil, false) meaning unbounded above.
-func bumpSegment(segs []uint64, idx int) ([]uint64, bool) {
-	if idx < 0 || idx >= len(segs) {
-		return nil, false
+// bumpVersionSegment computes the exclusive upper bound formed by incrementing v's segment
+// at idx with carry propagation to prevent uint64 overflow.
+// If incrementing overflows all segments back to index 0, it returns hasUpper=false (unbounded above).
+func bumpVersionSegment(v *Version, idx int) ([4]uint64, []uint64, bool) {
+	if idx < 0 || idx >= int(v.segLen) {
+		return [4]uint64{}, nil, false
 	}
 	for i := idx; i >= 0; i-- {
-		if segs[i] < math.MaxUint64 {
-			out := make([]uint64, i+1)
-			copy(out, segs[:i+1])
-			out[i]++
-			return out, true
+		var cur uint64
+		if i < 4 {
+			cur = v.segBuf[i]
+		} else {
+			cur = v.extraSegs[i-4]
+		}
+		if cur < math.MaxUint64 {
+			var buf [4]uint64
+			if i < 4 {
+				copy(buf[:i+1], v.segBuf[:i+1])
+				buf[i]++
+				return buf, nil, true
+			}
+			buf = v.segBuf
+			extra := make([]uint64, i-3)
+			copy(extra, v.extraSegs[:i-3])
+			extra[i-4]++
+			return buf, extra, true
 		}
 	}
-	return nil, false
+	return [4]uint64{}, nil, false
 }
 
 // Check reports whether v satisfies the constraint expression under default CheckOptions.
@@ -558,8 +597,17 @@ func (cs *Constraints) Groups() [][]Constraint {
 	}
 	out := make([][]Constraint, len(cs.groups))
 	for i := range cs.groups {
-		cp := make([]Constraint, len(cs.groups[i].items))
-		copy(cp, cs.groups[i].items)
+		items := cs.groups[i].items
+		cp := make([]Constraint, len(items))
+		for j := range items {
+			c := items[j]
+			c.Version = items[j].Version.clone()
+			if len(items[j].upperExtra) > 0 {
+				c.upperExtra = make([]uint64, len(items[j].upperExtra))
+				copy(c.upperExtra, items[j].upperExtra)
+			}
+			cp[j] = c
+		}
 		out[i] = cp
 	}
 	return out

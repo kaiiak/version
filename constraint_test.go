@@ -184,12 +184,23 @@ func TestConstraintsUpperBoundOverflowSafety(t *testing.T) {
 		t.Error("expected (MaxUint64-1).42 not to match MaxUint64.*")
 	}
 
-	// Defensive bumpSegment out-of-range check.
-	if segs, ok := bumpSegment([]uint64{1}, -1); ok || segs != nil {
-		t.Errorf("bumpSegment(-1) = (%v, %v), want (nil, false)", segs, ok)
+	// Defensive bumpVersionSegment out-of-range check and extraSegs carry check.
+	vOne := MustParse("1")
+	if _, _, ok := bumpVersionSegment(vOne, -1); ok {
+		t.Error("bumpVersionSegment(-1) should return false")
 	}
-	if segs, ok := bumpSegment([]uint64{1}, 5); ok || segs != nil {
-		t.Errorf("bumpSegment(5) = (%v, %v), want (nil, false)", segs, ok)
+	if _, _, ok := bumpVersionSegment(vOne, 5); ok {
+		t.Error("bumpVersionSegment(5) should return false")
+	}
+	// Carry across extraSegs -> segBuf[3]: ~> 1.2.3.4.MaxUint64.6 => < 1.2.3.5
+	cCarry := MustParseConstraints("~> 1.2.3.4.18446744073709551615.6")
+	if !cCarry.Check(MustParse("1.2.3.4.18446744073709551615.9")) || cCarry.Check(MustParse("1.2.3.5.0.0")) {
+		t.Error("carry across extraSegs -> segBuf failed")
+	}
+	// Caret with leading zeros across segBuf into extraSegs: ^0.0.0.0.1 => >= 0.0.0.0.1, < 0.0.0.0.2
+	cExtraCaret := MustParseConstraints("^0.0.0.0.1")
+	if !cExtraCaret.Check(MustParse("0.0.0.0.1.9")) || cExtraCaret.Check(MustParse("0.0.0.0.2")) {
+		t.Error("caret with non-zero extraSeg failed")
 	}
 }
 

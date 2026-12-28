@@ -81,17 +81,19 @@ func trimLeadingZeros(s string) string {
 // Version represents a parsed version string consisting of numeric core segments,
 // optional prerelease identifiers, and optional build metadata.
 //
-// Fields are ordered so the hottest comparison fields (segBuf, segments, prerelease)
-// sit together in the first cache line. Unused slots of segBuf are always zero,
-// matching SemVer trailing-zero semantics for versions with up to 4 segments.
+// The first 4 numeric segments are stored inline in segBuf (with unused slots always
+// zero to match SemVer trailing-zero semantics), and any additional segments beyond
+// index 3 are stored in extraSegs. Because Version holds no self-referencing slices,
+// copying a Version by value is safe.
 type Version struct {
 	segBuf        [4]uint64
-	segments      []uint64
+	extraSegs     []uint64
 	prerelease    []PrereleaseIdent
 	original      string
 	prereleaseRaw string
 	metadata      []string
 	metadataRaw   string
+	segLen        int32
 	vPrefix       bool
 }
 
@@ -113,33 +115,42 @@ func (v *Version) HasVPrefix() bool {
 
 // Major returns the first numeric segment (or 0 if nil).
 func (v *Version) Major() uint64 {
-	return v.segmentAt(0)
+	if v == nil {
+		return 0
+	}
+	return v.segBuf[0]
 }
 
 // Minor returns the second numeric segment (or 0 if omitted or nil).
 func (v *Version) Minor() uint64 {
-	return v.segmentAt(1)
+	if v == nil {
+		return 0
+	}
+	return v.segBuf[1]
 }
 
 // Patch returns the third numeric segment (or 0 if omitted or nil).
 func (v *Version) Patch() uint64 {
-	return v.segmentAt(2)
-}
-
-func (v *Version) segmentAt(idx int) uint64 {
-	if v == nil || idx < 0 || idx >= len(v.segments) {
+	if v == nil {
 		return 0
 	}
-	return v.segments[idx]
+	return v.segBuf[2]
 }
 
 // Segments returns a copy of the parsed numeric core segments.
 func (v *Version) Segments() []uint64 {
-	if v == nil || len(v.segments) == 0 {
+	if v == nil || v.segLen == 0 {
 		return nil
 	}
-	out := make([]uint64, len(v.segments))
-	copy(out, v.segments)
+	out := make([]uint64, v.segLen)
+	n := int(v.segLen)
+	if n > 4 {
+		n = 4
+	}
+	copy(out, v.segBuf[:n])
+	if len(v.extraSegs) > 0 {
+		copy(out[4:], v.extraSegs)
+	}
 	return out
 }
 
@@ -148,7 +159,7 @@ func (v *Version) SegmentCount() int {
 	if v == nil {
 		return 0
 	}
-	return len(v.segments)
+	return int(v.segLen)
 }
 
 // Prerelease returns the full prerelease tag without the leading '-'.
@@ -198,29 +209,58 @@ func (v *Version) Core() *Version {
 	if v == nil {
 		return nil
 	}
-	core := &Version{}
-	if len(v.segments) <= len(core.segBuf) {
-		n := copy(core.segBuf[:], v.segments)
-		core.segments = core.segBuf[:n]
-	} else {
-		core.segments = v.Segments()
+	core := &Version{
+		segBuf: v.segBuf,
+		segLen: v.segLen,
+	}
+	if len(v.extraSegs) > 0 {
+		core.extraSegs = make([]uint64, len(v.extraSegs))
+		copy(core.extraSegs, v.extraSegs)
 	}
 	core.original = core.String()
 	return core
+}
+
+func (v *Version) clone() *Version {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	if len(v.extraSegs) > 0 {
+		cp.extraSegs = make([]uint64, len(v.extraSegs))
+		copy(cp.extraSegs, v.extraSegs)
+	}
+	if len(v.prerelease) > 0 {
+		cp.prerelease = make([]PrereleaseIdent, len(v.prerelease))
+		copy(cp.prerelease, v.prerelease)
+	}
+	if len(v.metadata) > 0 {
+		cp.metadata = make([]string, len(v.metadata))
+		copy(cp.metadata, v.metadata)
+	}
+	return &cp
 }
 
 // String returns the normalized canonical string representation of the version
 // (without a leading "v" prefix and without leading zeros in numeric core segments),
 // preserving the parsed segment count, prerelease tag, and build metadata.
 func (v *Version) String() string {
-	if v == nil || len(v.segments) == 0 {
+	if v == nil || v.segLen == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for i, seg := range v.segments {
+	n := int(v.segLen)
+	if n > 4 {
+		n = 4
+	}
+	for i := 0; i < n; i++ {
 		if i > 0 {
 			b.WriteByte('.')
 		}
+		b.WriteString(strconv.FormatUint(v.segBuf[i], 10))
+	}
+	for _, seg := range v.extraSegs {
+		b.WriteByte('.')
 		b.WriteString(strconv.FormatUint(seg, 10))
 	}
 	if v.prereleaseRaw != "" {
@@ -252,8 +292,5 @@ func (v *Version) UnmarshalText(text []byte) error {
 		return err
 	}
 	*v = *parsed
-	if len(parsed.segments) <= len(v.segBuf) {
-		v.segments = v.segBuf[:len(parsed.segments)]
-	}
 	return nil
 }
