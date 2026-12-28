@@ -670,4 +670,53 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if len(toks) != 2 || cap(toks) > 64 {
 		t.Fatalf("Tokenize(1MiB spaces): len=%d cap=%d, want len=2 cap<=64", len(toks), cap(toks))
 	}
+
+	// 10. Wildcard lower bound includes prereleases of the lower core version when prereleases are permitted.
+	preWild := MustParseConstraints("1.2.*, >= 1.2.0-alpha.1")
+	if !preWild.Check(MustParse("1.2.0-beta.1")) || preWild.Check(MustParse("1.2.0-alpha.0")) {
+		t.Fatal("1.2.*, >= 1.2.0-alpha.1 failed on lower-bound prereleases")
+	}
+	incPre := CheckOptions{IncludePrerelease: true}
+	w12 := MustParseConstraints("1.2.*")
+	if !w12.CheckWithOptions(MustParse("1.2.0-alpha"), incPre) ||
+		!w12.CheckWithOptions(MustParse("1.2.1-alpha"), incPre) ||
+		w12.CheckWithOptions(MustParse("1.3.0-alpha"), incPre) ||
+		w12.CheckWithOptions(MustParse("1.1.9"), incPre) {
+		t.Fatal("1.2.* with IncludePrerelease failed on boundary prereleases")
+	}
+	nw12 := MustParseConstraints("!= 1.2.*")
+	if nw12.CheckWithOptions(MustParse("1.2.0-alpha"), incPre) || !nw12.CheckWithOptions(MustParse("1.3.0-alpha"), incPre) {
+		t.Fatal("!= 1.2.* with IncludePrerelease failed on boundary prereleases")
+	}
+
+	// 11. Strict mode rejects a 4th segment immediately at the 3rd dot without scanning remaining segments.
+	hugeStrict := "1.2.3." + strings.Repeat("4.", 50000) + "5"
+	if _, err := ParseStrict(hugeStrict); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("ParseStrict(50000+ segments) err = %v, want ErrSyntax", err)
+	} else {
+		var perr *ParseError
+		if !errors.As(err, &perr) || perr.Pos != 5 {
+			t.Fatalf("ParseStrict(50000+ segments) pos = %d, want 5", perr.Pos)
+		}
+	}
+	hugeWild := "*.*.*." + strings.Repeat("*.", 50000) + "*"
+	if _, err := ParseConstraintsWithOptions(hugeWild, StrictOptions()); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("Strict ParseConstraints(50000+ wildcards) err = %v, want ErrSyntax", err)
+	} else {
+		var perr *ParseError
+		if !errors.As(err, &perr) || perr.Pos != 5 {
+			t.Fatalf("Strict ParseConstraints(50000+ wildcards) pos = %d, want 5", perr.Pos)
+		}
+	}
+
+	// 12. Constraints.Original() excludes tokens already consumed from an external Lexer.
+	extLex := NewLexer("prefix >= 1.0, < 2.0")
+	_ = extLex.NextToken() // consume "prefix"
+	extCS, err := NewParser(extLex, LooseOptions()).ParseConstraints()
+	if err != nil {
+		t.Fatalf("ParseConstraints after pre-consumed token failed: %v", err)
+	}
+	if extCS.Original() != " >= 1.0, < 2.0" {
+		t.Fatalf("extCS.Original() = %q, want %q", extCS.Original(), " >= 1.0, < 2.0")
+	}
 }

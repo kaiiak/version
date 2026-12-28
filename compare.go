@@ -37,7 +37,7 @@ func Compare(a, b *Version) int {
 	return compareNonNil(a, b)
 }
 
-func compareNonNil(a, b *Version) int {
+func compareCoreNonNil(a, b *Version) int {
 	if a.segBuf[0] != b.segBuf[0] {
 		if a.segBuf[0] < b.segBuf[0] {
 			return -1
@@ -63,11 +63,15 @@ func compareNonNil(a, b *Version) int {
 		return 1
 	}
 	if len(a.extraSegs) != 0 || len(b.extraSegs) != 0 {
-		if c := compareSegments(a.extraSegs, b.extraSegs); c != 0 {
-			return c
-		}
+		return compareSegments(a.extraSegs, b.extraSegs)
 	}
+	return 0
+}
 
+func compareNonNil(a, b *Version) int {
+	if c := compareCoreNonNil(a, b); c != 0 {
+		return c
+	}
 	if len(a.prerelease) == 0 && len(b.prerelease) == 0 {
 		return 0
 	}

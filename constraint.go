@@ -171,7 +171,7 @@ func (c *Constraint) matchWildcardRaw(v *Version) bool {
 	if c.Version == nil {
 		return true
 	}
-	if compareNonNil(v, c.Version) < 0 {
+	if compareCoreNonNil(v, c.Version) < 0 {
 		return false
 	}
 	return c.belowUpper(v)
@@ -219,6 +219,7 @@ func MustParseConstraints(s string) *Constraints {
 
 // ParseConstraints parses a full constraint expression from the parser's token stream.
 func (p *Parser) ParseConstraints() (*Constraints, error) {
+	startPos := p.cur.Pos
 	p.skipSpaces()
 	if p.cur.Type == TokenEOF {
 		return nil, newParseError(p.input, p.cur.Pos, 0, ErrEmptyInput, "empty constraint expression")
@@ -253,7 +254,7 @@ func (p *Parser) ParseConstraints() (*Constraints, error) {
 
 	return &Constraints{
 		groups:   groups,
-		original: p.input,
+		original: p.input[startPos:],
 	}, nil
 }
 

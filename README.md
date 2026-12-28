@@ -10,11 +10,11 @@ A zero-dependency Go library with an explicit **Lexer + Parser** architecture fo
   - `ParseStrict`: Strict SemVer 2.0.0 (`MAJOR.MINOR.PATCH[-prerelease][+build]`).
   - `ParseWithOptions`: Fine-grained toggle of `AllowVPrefix`, `AllowArbitrarySegments`, and `AllowLeadingZeros`.
 - **Precise Position Errors**: Returns `*ParseError` with exact 0-based byte offset (`Pos`), offending token length, and wrapped sentinel errors (`ErrEmptyInput`, `ErrLexical`, `ErrSyntax`, `ErrOverflow`).
-- **Comparison & Sorting Interfaces** (0 allocs/op):
-  - `Comparer` interface implemented by `*Version`: `Compare`, `Equal`, `LessThan`, `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`.
-  - `Compare(a, b)`, `CompareStrings(a, b)`, `Collection` (`sort.Interface`), and zero-allocation introsort `Sort`.
+- **Comparison & Sorting Interfaces**:
+  - `Comparer` interface implemented by `*Version` (`0 allocs/op`): `Compare`, `Equal`, `LessThan`, `LessThanOrEqual`, `GreaterThan`, `GreaterThanOrEqual`.
+  - `Compare(a, b)` (`0 allocs/op`), zero-allocation introsort `Sort` (`0 allocs/op`), plus `CompareStrings(a, b)` and `Collection` (`sort.Interface`).
   - Full SemVer 2.0.0 precedence semantics (numeric vs. ASCII prerelease ordering, arbitrary-precision numeric prerelease IDs, build metadata ignored).
-- **Version Constraint Expressions** (0 allocs/op on `Check`):
+- **Version Constraint Expressions** (`0 allocs/op` on `Constraints.Check`):
   - Comparison operators: `=`, `==`, `!=`, `<`, `<=`, `>`, `>=` (omitted operator implies `=`).
   - Range operators: pessimistic `~>`, tilde `~`, caret `^`.
   - Wildcards: `*`, `x`, `X`, `*.*.*`, `1.*`, `1.2.x`, `0.x.x`, `1.*.*` (with optional `=`/`==`/`!=`).
