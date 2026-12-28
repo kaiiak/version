@@ -89,12 +89,10 @@ go test -bench=. -benchmem -run=^$ ./...
 
 ## Test, Benchmark & Stress Test Report
 
-### Test Environment
+### Test Summary
 
 | Item | Details |
 | --- | --- |
-| CPU | Apple M3 Pro (`darwin/arm64`, 11 logical CPUs) |
-| Go Version | `go1.27.5` |
 | Statement Coverage | **100.0%** (`go test -race -cover ./...`, 0 uncovered statements) |
 | Static Analysis | `go vet ./...` clean (root + `benchmarks` sub-module) |
 | Libraries Compared | `github.com/kaiiak/version`, `github.com/hashicorp/go-version v1.7.0`, `github.com/Masterminds/semver/v3 v3.3.0`, `github.com/coreos/go-semver v0.3.1`, `golang.org/x/mod/semver v0.17.0` |
@@ -105,24 +103,24 @@ go test -bench=. -benchmem -run=^$ ./...
 | --- | --- | --- | --- |
 | `TestEdgeCases*` ([edge_cases_test.go](edge_cases_test.go)) | Nil/zero receivers, `NewParser(nil)`, manual `Constraint{Version:nil}`, `MaxUint64`/`MaxUint64+1`, 25+ digit leading zeros, BOM/NUL/NBSP/invalid UTF-8, negative/malformed ops, `0.*`/`^0`/`~> 0`, `0.x.x`/`1.*.*`, hyphen ranges `1.0.0 - 2.0.0`, third-party corpus from all 4 libraries, all-equal/all-nil/mixed-nil/organ-pipe `Sort` | Zero panics, exact `*ParseError` offsets & sentinels, exact range/sort invariants | **PASS** |
 | `Fuzz*` ([fuzz_test.go](fuzz_test.go)) | Coverage-guided Go native fuzzing (`FuzzLexer`, `FuzzParse`, `FuzzParseStrict`, `FuzzParseConstraints`, 786k+ execs) | Lossless lexing, canonical `String()` round-trip, zero panics | **PASS** |
-| `TestStressConcurrentParseAndCompare` | 44 goroutines × 5,000 ops (220,000 ops) under `-race` | Concurrent `Tokenize`/`Parse`/round-trip/`Compare`/`Check`, antisymmetry, zero data races | **PASS** |
+| `TestStressConcurrentParseAndCompare` | `GOMAXPROCS × 4` goroutines × 5,000 ops/worker under `-race` | Concurrent `Tokenize`/`Parse`/round-trip/`Compare`/`Check`, antisymmetry, zero data races | **PASS** |
 | `TestStressStrictWeakOrderingProperty` | 1,500 random versions, 20,000 triplet checks under `-race` | Reflexivity, antisymmetry, transitivity, build-metadata invariance | **PASS** |
 | `TestStressAdversarialAndFuzzInputs` | 20,000 random/mutated/overlong (4 KB)/invalid UTF-8 inputs | 0 panics, 0 hangs, lossless lexer byte coverage (`End() == len(input)`) | **PASS** |
 | `TestStressLargeScaleBatchFilterAndSort` | 30,000 versions sorted + 9 range-operator equivalence checks | Monotonic order + 100% equivalence of `~>`/`~`/`^`/`*` vs explicit `>=, <` bounds | **PASS** |
 | `TestStressCrossLibraryConsistency` | 1,000 SemVer 2.0.0 versions × 50,000 random pairs + full sort | 100% identical ordering across all 5 Go libraries | **PASS** |
 | `TestStressCrossLibraryConstraintConsistency` | 2,000 SemVer versions across shared constraint expressions | 100% agreement with `Masterminds/semver/v3` and `hashicorp/go-version` | **PASS** |
 
-### 2. Concurrent Throughput Stress Comparison (`TestStressConcurrentThroughputComparison`, 11 Workers)
+### 2. Concurrent Throughput Stress Comparison (`TestStressConcurrentThroughputComparison`)
 
-`kaiiak/version` outperforms both `hashicorp/go-version` and `Masterminds/semver/v3` across **all 5 concurrent stress dimensions**:
+`kaiiak/version` outperforms both `hashicorp/go-version` and `Masterminds/semver/v3` across **all 5 concurrent stress dimensions** (run with `GOMAXPROCS` concurrent workers):
 
-| Stress Scenario (11 Workers) | `kaiiak/version` | `hashicorp/go-version` | `Masterminds/semver/v3` | Speedup vs HashiCorp | Speedup vs Masterminds |
+| Stress Scenario | `kaiiak/version` | `hashicorp/go-version` | `Masterminds/semver/v3` | Speedup vs HashiCorp | Speedup vs Masterminds |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Parse Full SemVer** (`11 × 50k` ops) | **6.56M ops/s** (83.8 ms, 304 B/op) | 2.59M ops/s (212.4 ms, 561 B/op) | 2.84M ops/s (193.5 ms, 508 B/op) | **2.53×** | **2.31×** |
-| **Compare Prerelease** (`11 × 500k` ops) | **220.7M ops/s** (24.9 ms, **0 B/op**) | 2.62M ops/s (2101.6 ms, 513 B/op) | 28.1M ops/s (196.0 ms, 64 B/op) | **84.3×** | **7.87×** |
-| **Constraint Check** (`11 × 300k` ops) | **303.7M ops/s** (10.9 ms, **0 B/op**) | 1.65M ops/s (2001.0 ms, 1057 B/op) | 90.2M ops/s (36.6 ms, 0 B/op) | **184.1×** | **3.37×** |
-| **Constraint Parse** (`11 × 25k` ops) | **1.72M ops/s** (159.9 ms, 1184 B/op) | 0.42M ops/s (661.9 ms, 3322 B/op) | 0.25M ops/s (1099.1 ms, 4412 B/op) | **4.14×** | **6.88×** |
-| **Sort 500 Versions** (`11 × 200` ops) | **185.5k ops/s** (11.9 ms, 21 B/op) | 0.97k ops/s (2270.4 ms, 1.70 MB/op) | 139.9k ops/s (15.7 ms, 1152 B/op) | **191.4×** | **1.33×** |
+| **Parse Full SemVer** (`50k` ops/worker) | **6.56M ops/s** (83.8 ms, 304 B/op) | 2.59M ops/s (212.4 ms, 561 B/op) | 2.84M ops/s (193.5 ms, 508 B/op) | **2.53×** | **2.31×** |
+| **Compare Prerelease** (`500k` ops/worker) | **220.7M ops/s** (24.9 ms, **0 B/op**) | 2.62M ops/s (2101.6 ms, 513 B/op) | 28.1M ops/s (196.0 ms, 64 B/op) | **84.3×** | **7.87×** |
+| **Constraint Check** (`300k` ops/worker) | **303.7M ops/s** (10.9 ms, **0 B/op**) | 1.65M ops/s (2001.0 ms, 1057 B/op) | 90.2M ops/s (36.6 ms, 0 B/op) | **184.1×** | **3.37×** |
+| **Constraint Parse** (`25k` ops/worker) | **1.72M ops/s** (159.9 ms, 1184 B/op) | 0.42M ops/s (661.9 ms, 3322 B/op) | 0.25M ops/s (1099.1 ms, 4412 B/op) | **4.14×** | **6.88×** |
+| **Sort 500 Versions** (`200` ops/worker) | **185.5k ops/s** (11.9 ms, 21 B/op) | 0.97k ops/s (2270.4 ms, 1.70 MB/op) | 139.9k ops/s (15.7 ms, 1152 B/op) | **191.4×** | **1.33×** |
 
 Additional baselines recorded in the same concurrent run:
 - `coreos/go-semver`: Parse Full `5.13M ops/s` (176 B/op; `kaiiak/version` is **1.28×** faster), Compare Prerelease `11.30M ops/s` (168 B/op; `kaiiak/version` is **19.5×** faster).
