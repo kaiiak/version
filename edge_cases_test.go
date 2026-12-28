@@ -908,26 +908,45 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if reusedPad.Compare(bigIdent) <= 0 {
 		t.Fatal("reusedPad retained stale normNum from previous value")
 	}
-	if err := json.Unmarshal([]byte(`{"Raw":"alpha","IsNumeric":false}`), &reusedPad); err != nil || reusedPad.IsNumeric || reusedPad.Raw != "alpha" {
+	if err := json.Unmarshal([]byte(`{"Raw":"alpha","IsNumeric":false,"Num":99}`), &reusedPad); err != nil || reusedPad.IsNumeric || reusedPad.Raw != "alpha" || reusedPad.Num != 0 {
 		t.Fatalf("reusedPad UnmarshalJSON(alpha) failed: %+v %v", reusedPad, err)
 	}
-	if err := json.Unmarshal([]byte(`{"Raw":"","IsNumeric":true}`), &reusedPad); err != nil {
-		t.Fatalf("reusedPad UnmarshalJSON(empty) failed: %v", err)
-	}
-	if err := json.Unmarshal([]byte(`{"Raw":"1a","IsNumeric":true}`), &reusedPad); err != nil {
-		t.Fatalf("reusedPad UnmarshalJSON(1a) failed: %v", err)
+	// Contradictory IsNumeric/Raw combinations in JSON must be rejected with ErrSyntax.
+	for _, badJSON := range []string{
+		`{"Raw":"","IsNumeric":true}`,
+		`{"Raw":"1a","IsNumeric":true,"Num":5}`,
+		`{"Raw":"123","IsNumeric":false}`,
+	} {
+		if err := json.Unmarshal([]byte(badJSON), &reusedPad); !errors.Is(err, ErrSyntax) {
+			t.Errorf("UnmarshalJSON(%s) err = %v, want ErrSyntax", badJSON, err)
+		}
 	}
 	if err := json.Unmarshal([]byte(`{"Num":"not-a-number"}`), &reusedPad); err == nil {
 		t.Fatal("expected error for invalid field type in PrereleaseIdent JSON")
 	}
-	// Manual Raw mutation without JSON invalidates normNum via normSrc check.
+	// Manual Raw mutation without JSON invalidates both normNum and non-zero Num via normSrc check.
 	mutIdent := MustParse("1.0.0-00").PrereleaseIdents()[0]
 	mutIdent.Raw = "18446744073709551616"
 	if mutIdent.Compare(smallIdent) <= 0 {
 		t.Fatal("manual Raw mutation on \"00\" ident used stale normNum")
 	}
+	mutNonZero := MustParse("1.0.0-5").PrereleaseIdents()[0]
+	mutNonZero.Raw = "100"
+	ident20 := MustParse("1.0.0-20").PrereleaseIdents()[0]
+	if mutNonZero.Compare(ident20) <= 0 || ident20.Compare(mutNonZero) >= 0 {
+		t.Fatal("manual Raw mutation on \"5\" ident used stale non-zero Num")
+	}
+	mutNonZero.Raw = "18446744073709551616"
+	if mutNonZero.Compare(ident20) <= 0 {
+		t.Fatal("manual Raw mutation to overflow used stale non-zero Num")
+	}
+	// Manually constructed corrupt non-digit ident with IsNumeric:true falls back to non-numeric ordering.
+	corrupt := PrereleaseIdent{Raw: "1a", IsNumeric: true}
+	if smallIdent.Compare(corrupt) >= 0 || corrupt.Compare(smallIdent) <= 0 || corrupt.Compare(PrereleaseIdent{Raw: "2a"}) >= 0 {
+		t.Fatal("corrupt manual PrereleaseIdent{Raw:\"1a\", IsNumeric:true} broke weak ordering")
+	}
 
-	// 21. Non-zero leading-zero prerelease (000...0001) compared against overflowing & manual numeric idents stays O(1).
+	// 21. Non-zero leading-zero prerelease (000...0001) compared against overflowing & manual numeric idents stays O(1) and 0-alloc.
 	longOnePre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "1")
 	if !longOnePre.LessThan(longOverPre) || !longOverPre.GreaterThan(longOnePre) {
 		t.Fatal("000...0001 vs overflow prerelease failed")
@@ -942,5 +961,20 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		MustParse("1.0.0-50").PrereleaseIdents()[0].Compare(manual42) <= 0 ||
 		MustParse("1.0.0-10").PrereleaseIdents()[0].Compare(manual42) >= 0 {
 		t.Fatal("exact-vs-manual PrereleaseIdent comparisons failed")
+	}
+
+	// 22. Zero heap allocations when comparing normal numeric prereleases against huge overflowing prereleases.
+	huge50k := MustParse("1.0.0-" + strings.Repeat("9", 50000))
+	vNormal1 := MustParse("1.0.0-1")
+	cHuge := MustParseConstraints("< 1.0.0-" + strings.Repeat("9", 50000))
+	if allocs := testing.AllocsPerRun(100, func() {
+		if vNormal1.Compare(huge50k) >= 0 {
+			t.Fatal("expected 1.0.0-1 < huge50k")
+		}
+		if !cHuge.Check(vNormal1) {
+			t.Fatal("expected cHuge to match 1.0.0-1")
+		}
+	}); allocs != 0 {
+		t.Fatalf("huge prerelease Compare/Check allocated %.1f allocs/op, want 0", allocs)
 	}
 }

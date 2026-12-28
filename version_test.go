@@ -149,8 +149,21 @@ func TestParseLoose(t *testing.T) {
 			if v.Metadata() != tc.wantMeta {
 				t.Errorf("Metadata() = %q, want %q", v.Metadata(), tc.wantMeta)
 			}
-			if tc.wantPreIDs != nil && !reflect.DeepEqual(v.PrereleaseIdents(), tc.wantPreIDs) {
-				t.Errorf("PrereleaseIdents() = %#v, want %#v", v.PrereleaseIdents(), tc.wantPreIDs)
+			if tc.wantPreIDs != nil {
+				gotIDs := v.PrereleaseIdents()
+				if len(gotIDs) != len(tc.wantPreIDs) {
+					t.Errorf("PrereleaseIdents() len = %d, want %d", len(gotIDs), len(tc.wantPreIDs))
+				} else {
+					for i := range gotIDs {
+						if gotIDs[i].Raw != tc.wantPreIDs[i].Raw ||
+							gotIDs[i].IsNumeric != tc.wantPreIDs[i].IsNumeric ||
+							gotIDs[i].Num != tc.wantPreIDs[i].Num {
+							t.Errorf("PrereleaseIdents()[%d] = {%q,%v,%d}, want {%q,%v,%d}",
+								i, gotIDs[i].Raw, gotIDs[i].IsNumeric, gotIDs[i].Num,
+								tc.wantPreIDs[i].Raw, tc.wantPreIDs[i].IsNumeric, tc.wantPreIDs[i].Num)
+						}
+					}
+				}
 			}
 		})
 	}

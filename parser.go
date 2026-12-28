@@ -1,7 +1,5 @@
 package version
 
-import "strconv"
-
 // ParseOptions configures how version strings are validated during parsing.
 type ParseOptions struct {
 	// AllowVPrefix allows an optional leading "v" or "V" prefix (e.g. "v1.2.3").
@@ -355,18 +353,17 @@ func (p *Parser) parseCoreSegment() (uint64, error) {
 	return val, nil
 }
 
-// parseUintFast parses a non-empty string of ASCII digits into uint64.
-// Any 1..19 digit base-10 number fits in uint64 without overflow checks.
+// parseUintFast parses a normalized (no leading zeros, except "0") non-empty string
+// of ASCII digits into uint64 with zero heap allocations.
 func parseUintFast(s string) (uint64, bool) {
-	if len(s) <= 19 {
-		var n uint64
-		for i := 0; i < len(s); i++ {
-			n = n*10 + uint64(s[i]-'0')
-		}
-		return n, true
+	if len(s) > 20 || (len(s) == 20 && s > "18446744073709551615") {
+		return 0, false
 	}
-	v, err := strconv.ParseUint(s, 10, 64)
-	return v, err == nil
+	var n uint64
+	for i := 0; i < len(s); i++ {
+		n = n*10 + uint64(s[i]-'0')
+	}
+	return n, true
 }
 
 func isIdentPart(t TokenType) bool {
