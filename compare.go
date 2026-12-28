@@ -130,15 +130,18 @@ func (v *Version) CoreEqual(other *Version) bool {
 	if v == nil || other == nil {
 		return false
 	}
-	if v.segBuf != other.segBuf {
+	if v.segBuf != other.segBuf || len(v.extraSegs) != len(other.extraSegs) {
 		return false
 	}
-	if len(v.extraSegs) == 0 && len(other.extraSegs) == 0 {
-		return true
+	for i := range v.extraSegs {
+		if v.extraSegs[i] != other.extraSegs[i] {
+			return false
+		}
 	}
-	return compareSegments(v.extraSegs, other.extraSegs) == 0
+	return true
 }
 
+// compareSegments compares two normalized extra-segment slices that carry no trailing zeros.
 func compareSegments(a, b []uint64) int {
 	minLen := len(a)
 	if len(b) < minLen {
@@ -152,15 +155,11 @@ func compareSegments(a, b []uint64) int {
 			return 1
 		}
 	}
-	for i := minLen; i < len(a); i++ {
-		if a[i] != 0 {
-			return 1
-		}
+	if len(a) > len(b) {
+		return 1
 	}
-	for i := minLen; i < len(b); i++ {
-		if b[i] != 0 {
-			return -1
-		}
+	if len(a) < len(b) {
+		return -1
 	}
 	return 0
 }

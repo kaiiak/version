@@ -719,4 +719,105 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if extCS.Original() != " >= 1.0, < 2.0" {
 		t.Fatalf("extCS.Original() = %q, want %q", extCS.Original(), " >= 1.0, < 2.0")
 	}
+
+	// 13. Zero-value &Version{} in manual Constraint must never lose upper bounds or match arbitrarily.
+	zeroVer := &Version{}
+	probeVer := MustParse("9.9.9")
+	for _, op := range []Operator{
+		OpEqual, OpNotEqual, OpLessThan, OpLessThanOrEqual,
+		OpGreaterThan, OpGreaterThanOrEqual, OpPessimistic, OpTilde, OpCaret,
+		OpWildcard, OpNotWildcard,
+	} {
+		c := Constraint{Op: op, Version: zeroVer}
+		if c.Check(probeVer) || c.Check(MustParse("0.0.0")) {
+			t.Errorf("Constraint{Op:%s, Version:&Version{}}.Check should return false", op)
+		}
+	}
+
+	// 14. Trailing zero extra segments are normalized so Compare/CoreEqual/Check stay O(1) without quadratic rescans.
+	manyZeros := MustParse("1.2.3.4." + strings.Repeat("0.", 20000) + "0")
+	if len(manyZeros.extraSegs) != 0 {
+		t.Fatalf("expected extraSegs to trim trailing zeros, got len=%d", len(manyZeros.extraSegs))
+	}
+	if manyZeros.SegmentCount() != 20005 || !manyZeros.Equal(MustParse("1.2.3.4")) || !manyZeros.CoreEqual(MustParse("1.2.3.4")) {
+		t.Fatal("normalized trailing-zero version broke SegmentCount/Equal/CoreEqual")
+	}
+	// Verify String(), Segments(), Core(), and range bounds preserve explicit trailing zeros.
+	vTrail := MustParse("1.2.3.4.0.5.0.0")
+	if vTrail.String() != "1.2.3.4.0.5.0.0" || vTrail.Core().String() != "1.2.3.4.0.5.0.0" {
+		t.Fatalf("trailing zero String/Core mismatch: %q / %q", vTrail.String(), vTrail.Core().String())
+	}
+	if len(vTrail.Segments()) != 8 || vTrail.Segments()[5] != 5 || vTrail.Segments()[7] != 0 {
+		t.Fatalf("vTrail.Segments() = %v", vTrail.Segments())
+	}
+	// Multi-growth extraSegs (8 non-zero segments) and CoreEqual on equal-length extraSegs.
+	v8a := MustParse("1.2.3.4.5.6.7.8")
+	v8b := MustParse("1.2.3.4.5.6.7.8-rc.1")
+	v8c := MustParse("1.2.3.4.5.6.7.9")
+	if !v8a.CoreEqual(v8b) || v8a.CoreEqual(v8c) || !v8a.LessThan(v8c) {
+		t.Fatal("8-segment CoreEqual/Compare failed")
+	}
+	if !MustParse("1.2.3.4.5.6").LessThan(v8a) || !v8a.GreaterThan(MustParse("1.2.3.4.5.6")) {
+		t.Fatal("different-length extraSegs Compare failed")
+	}
+	// Range constraints with trailing zero extra segments: ~> 1.2.3.4.0.0 => < 1.2.3.4.1, ^0.0.0.0.0.0 => < 0.0.0.0.0.1.
+	cTrailPess := MustParseConstraints("~> 1.2.3.4.0.0")
+	if !cTrailPess.Check(MustParse("1.2.3.4.0.9")) || cTrailPess.Check(MustParse("1.2.3.4.1.0")) {
+		t.Fatal("~> 1.2.3.4.0.0 range check failed")
+	}
+	cTrailCaret := MustParseConstraints("^0.0.0.0.0.0")
+	if !cTrailCaret.Check(MustParse("0.0.0.0.0.0")) || cTrailCaret.Check(MustParse("0.0.0.0.0.1")) {
+		t.Fatal("^0.0.0.0.0.0 range check failed")
+	}
+	// Repeated constraint check against 20,000-zero version completes rapidly (no quadratic scan).
+	manyConstraints := MustParseConstraints(strings.Repeat(">= 1.0.0, ", 500) + "< 2.0.0")
+	if !manyConstraints.Check(manyZeros) {
+		t.Fatal("manyConstraints should match 1.2.3.4.0...0")
+	}
+
+	// 15. Huge numeric PrereleaseIdent preserves comparison order after JSON round-trip.
+	bigIdent := MustParse("1.0.0-18446744073709551616").PrereleaseIdents()[0]
+	smallIdent := MustParse("1.0.0-2").PrereleaseIdents()[0]
+	rawIdentJSON, err := json.Marshal(bigIdent)
+	if err != nil {
+		t.Fatalf("json.Marshal(PrereleaseIdent) failed: %v", err)
+	}
+	var roundTrippedIdent PrereleaseIdent
+	if err := json.Unmarshal(rawIdentJSON, &roundTrippedIdent); err != nil {
+		t.Fatalf("json.Unmarshal(PrereleaseIdent) failed: %v", err)
+	}
+	if roundTrippedIdent.Compare(smallIdent) <= 0 || smallIdent.Compare(roundTrippedIdent) >= 0 {
+		t.Fatalf("JSON round-tripped huge PrereleaseIdent reversed comparison: %d / %d",
+			roundTrippedIdent.Compare(smallIdent), smallIdent.Compare(roundTrippedIdent))
+	}
+	// Manually constructed numeric PrereleaseIdent with Num left at 0 also compares accurately.
+	manualBig := PrereleaseIdent{Raw: "42", IsNumeric: true}
+	if manualBig.Compare(smallIdent) <= 0 {
+		t.Fatal("manual PrereleaseIdent{Raw:\"42\", IsNumeric:true} should be > 2")
+	}
+
+	// 16. Manually constructed wildcard Constraints format round-trippable strings (stripping prerelease/metadata, handling zero Version).
+	wPre := Constraint{Op: OpWildcard, Version: MustParse("1.2-alpha.1+build.5")}
+	if wPre.String() != "1.2.*" {
+		t.Fatalf("manual OpWildcard with prerelease String() = %q, want %q", wPre.String(), "1.2.*")
+	}
+	if _, err := ParseConstraints(wPre.String()); err != nil {
+		t.Fatalf("ParseConstraints(%q) failed: %v", wPre.String(), err)
+	}
+	nwPre := Constraint{Op: OpNotWildcard, Version: MustParse("1.2-alpha.1+build.5")}
+	if nwPre.String() != "!= 1.2.*" {
+		t.Fatalf("manual OpNotWildcard with prerelease String() = %q, want %q", nwPre.String(), "!= 1.2.*")
+	}
+	if _, err := ParseConstraints(nwPre.String()); err != nil {
+		t.Fatalf("ParseConstraints(%q) failed: %v", nwPre.String(), err)
+	}
+	if got := (Constraint{Op: OpWildcard, Version: &Version{}}).String(); got != "" {
+		t.Fatalf("manual OpWildcard with zero Version String() = %q, want \"\"", got)
+	}
+	if got := (Constraint{Op: OpNotWildcard, Version: &Version{}}).String(); got != "!=" {
+		t.Fatalf("manual OpNotWildcard with zero Version String() = %q, want \"!=\"", got)
+	}
+	if got := (Constraint{Op: OpGreaterThan, Version: &Version{}}).String(); got != ">" {
+		t.Fatalf("manual OpGreaterThan with zero Version String() = %q, want \">\"", got)
+	}
 }

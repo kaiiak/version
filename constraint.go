@@ -77,17 +77,23 @@ func (c Constraint) String() string {
 		if c.Version == nil {
 			return "*"
 		}
-		return c.Version.String() + ".*"
+		if core := c.Version.coreString(); core != "" {
+			return core + ".*"
+		}
+		return ""
 	case OpNotWildcard:
 		if c.Version == nil {
 			return "!= *"
 		}
-		return "!= " + c.Version.String() + ".*"
-	default:
-		if c.Version == nil {
-			return c.Op.String()
+		if core := c.Version.coreString(); core != "" {
+			return "!= " + core + ".*"
 		}
-		return c.Op.String() + " " + c.Version.String()
+		return "!="
+	default:
+		if s := c.Version.String(); s != "" {
+			return c.Op.String() + " " + s
+		}
+		return c.Op.String()
 	}
 }
 
@@ -103,7 +109,11 @@ func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 	if v == nil {
 		return false
 	}
-	if c.Version == nil && c.Op != OpWildcard && c.Op != OpNotWildcard {
+	if c.Version == nil {
+		if c.Op != OpWildcard && c.Op != OpNotWildcard {
+			return false
+		}
+	} else if c.Version.segLen == 0 {
 		return false
 	}
 	if isRangeOp(c.Op) {
@@ -518,7 +528,7 @@ func bumpVersionSegment(v *Version, idx int) ([4]uint64, []uint64, bool) {
 		var cur uint64
 		if i < 4 {
 			cur = v.segBuf[i]
-		} else {
+		} else if i-4 < len(v.extraSegs) {
 			cur = v.extraSegs[i-4]
 		}
 		if cur < math.MaxUint64 {
@@ -530,7 +540,11 @@ func bumpVersionSegment(v *Version, idx int) ([4]uint64, []uint64, bool) {
 			}
 			buf = v.segBuf
 			extra := make([]uint64, i-3)
-			copy(extra, v.extraSegs[:i-3])
+			n := len(v.extraSegs)
+			if n > len(extra) {
+				n = len(extra)
+			}
+			copy(extra, v.extraSegs[:n])
 			extra[i-4]++
 			return buf, extra, true
 		}

@@ -114,7 +114,7 @@ func TestParseLoose(t *testing.T) {
 			wantSegs: []uint64{1, 0, 0},
 			wantPre:  "99999999999999999999999999999",
 			wantPreIDs: []PrereleaseIdent{
-				{Raw: "99999999999999999999999999999", IsNumeric: true, overflow: true},
+				{Raw: "99999999999999999999999999999", IsNumeric: true},
 			},
 		},
 	}

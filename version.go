@@ -10,12 +10,15 @@ type PrereleaseIdent struct {
 	Raw       string
 	IsNumeric bool
 	Num       uint64
-	overflow  bool
 }
 
 // String returns the raw identifier text.
 func (p PrereleaseIdent) String() string {
 	return p.Raw
+}
+
+func (p PrereleaseIdent) hasExactNum() bool {
+	return p.Num != 0 || p.Raw == "0"
 }
 
 // Compare compares two prerelease identifiers according to SemVer 2.0.0 §11.4:
@@ -24,7 +27,7 @@ func (p PrereleaseIdent) String() string {
 //   - Non-numeric identifiers are compared lexically in ASCII sort order.
 func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 	if p.IsNumeric && other.IsNumeric {
-		if !p.overflow && !other.overflow {
+		if p.hasExactNum() && other.hasExactNum() {
 			if p.Num < other.Num {
 				return -1
 			}
@@ -249,6 +252,28 @@ func (v *Version) String() string {
 		return ""
 	}
 	var b strings.Builder
+	v.writeCore(&b)
+	if v.prereleaseRaw != "" {
+		b.WriteByte('-')
+		b.WriteString(v.prereleaseRaw)
+	}
+	if v.metadataRaw != "" {
+		b.WriteByte('+')
+		b.WriteString(v.metadataRaw)
+	}
+	return b.String()
+}
+
+func (v *Version) coreString() string {
+	if v == nil || v.segLen == 0 {
+		return ""
+	}
+	var b strings.Builder
+	v.writeCore(&b)
+	return b.String()
+}
+
+func (v *Version) writeCore(b *strings.Builder) {
 	n := int(v.segLen)
 	if n > 4 {
 		n = 4
@@ -263,15 +288,10 @@ func (v *Version) String() string {
 		b.WriteByte('.')
 		b.WriteString(strconv.FormatUint(seg, 10))
 	}
-	if v.prereleaseRaw != "" {
-		b.WriteByte('-')
-		b.WriteString(v.prereleaseRaw)
+	trailingZeros := int(v.segLen) - 4 - len(v.extraSegs)
+	for i := 0; i < trailingZeros; i++ {
+		b.WriteString(".0")
 	}
-	if v.metadataRaw != "" {
-		b.WriteByte('+')
-		b.WriteString(v.metadataRaw)
-	}
-	return b.String()
 }
 
 // MarshalText implements encoding.TextMarshaler for both Version values and *Version pointers.

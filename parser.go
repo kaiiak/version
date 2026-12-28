@@ -237,8 +237,21 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 		}
 		if v.segLen < 4 {
 			v.segBuf[v.segLen] = seg
-		} else {
-			v.extraSegs = append(v.extraSegs, seg)
+		} else if seg != 0 {
+			// Keep extraSegs normalized with no trailing zeros so comparisons stay O(min(nonZeroLen)).
+			need := int(v.segLen) - 3
+			if cap(v.extraSegs) < need {
+				newCap := cap(v.extraSegs) * 2
+				if newCap < need {
+					newCap = need
+				}
+				grown := make([]uint64, need, newCap)
+				copy(grown, v.extraSegs)
+				v.extraSegs = grown
+			} else {
+				v.extraSegs = v.extraSegs[:need]
+			}
+			v.extraSegs[need-1] = seg
 		}
 		v.segLen++
 		endPos = p.cur.End()
@@ -392,7 +405,7 @@ func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
 			}
 			num, ok := parseUintFast(raw)
 			if !ok {
-				ident = PrereleaseIdent{Raw: raw, IsNumeric: true, overflow: true}
+				ident = PrereleaseIdent{Raw: raw, IsNumeric: true}
 			} else {
 				ident = PrereleaseIdent{Raw: raw, IsNumeric: true, Num: num}
 			}
