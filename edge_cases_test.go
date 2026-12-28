@@ -872,4 +872,35 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		!sortedWithZero[3].Equal(vZeroPre) || !sortedWithZero[4].Equal(vZero) {
 		t.Fatalf("Sort with nil and zero-value Versions produced wrong order: %v", sortedWithZero)
 	}
+
+	// 17. LL(1) parser stops at the 3rd dot in strict mode without eagerly scanning an overlong 4th segment.
+	longFourth := "1.2.3." + strings.Repeat("9", 1<<20)
+	pStrict := parser{lex: lexer{input: longFourth}, input: longFourth, opts: StrictOptions()}
+	pStrict.advance()
+	if _, err := pStrict.parseVersion(); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("strict parseVersion(long 4th seg) err = %v, want ErrSyntax", err)
+	}
+	if pStrict.lex.pos != 6 {
+		t.Fatalf("strict parser eagerly scanned past 3rd dot: lex.pos = %d, want 6", pStrict.lex.pos)
+	}
+
+	longWildFourth := "*.*.*." + strings.Repeat("x", 1<<20)
+	pStrictWild := parser{lex: lexer{input: longWildFourth}, input: longWildFourth, opts: StrictOptions()}
+	pStrictWild.advance()
+	if _, err := pStrictWild.parseConstraints(); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("strict parseConstraints(long 4th wildcard) err = %v, want ErrSyntax", err)
+	}
+	if pStrictWild.lex.pos != 6 {
+		t.Fatalf("strict wildcard parser eagerly scanned past 3rd dot: lex.pos = %d, want 6", pStrictWild.lex.pos)
+	}
+
+	longLeadSpace := " " + strings.Repeat("9", 1<<20)
+	pLeadSpace := parser{lex: lexer{input: longLeadSpace}, input: longLeadSpace, opts: LooseOptions()}
+	pLeadSpace.advance()
+	if _, err := pLeadSpace.parseVersion(); !errors.Is(err, ErrSyntax) {
+		t.Fatalf("parseVersion(leading space + huge tail) err = %v, want ErrSyntax", err)
+	}
+	if pLeadSpace.lex.pos != 1 {
+		t.Fatalf("parser eagerly scanned past leading space: lex.pos = %d, want 1", pLeadSpace.lex.pos)
+	}
 }

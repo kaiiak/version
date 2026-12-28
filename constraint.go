@@ -218,7 +218,6 @@ func ParseConstraints(s string) (*Constraints, error) {
 func ParseConstraintsWithOptions(s string, opts ParseOptions) (*Constraints, error) {
 	p := parser{lex: lexer{input: s}, input: s, opts: opts}
 	p.advance()
-	p.advance()
 	return p.parseConstraints()
 }
 

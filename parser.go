@@ -38,18 +38,16 @@ func StrictOptions() ParseOptions {
 	}
 }
 
-// parser parses version strings and version constraint expressions from an embedded lexer.
+// parser parses version strings and version constraint expressions from an embedded LL(1) lexer.
 type parser struct {
 	lex   lexer
 	input string
 	opts  ParseOptions
 	cur   token
-	peek  token
 }
 
 func (p *parser) advance() {
-	p.cur = p.peek
-	p.peek = p.lex.nextToken()
+	p.cur = p.lex.nextToken()
 }
 
 func (p *parser) skipSpaces() {
@@ -72,7 +70,6 @@ func ParseStrict(s string) (*Version, error) {
 // ParseWithOptions parses a version string with the specified ParseOptions.
 func ParseWithOptions(s string, opts ParseOptions) (*Version, error) {
 	p := parser{lex: lexer{input: s}, input: s, opts: opts}
-	p.advance()
 	p.advance()
 	return p.parseVersion()
 }
@@ -102,7 +99,7 @@ func (p *parser) parseVersion() (*Version, error) {
 		return nil, newParseError(p.input, p.cur.pos, 0, ErrEmptyInput, "empty version string")
 	}
 	if p.cur.typ == tokSpace {
-		if p.peek.typ == tokEOF {
+		if p.cur.end() == len(p.input) {
 			return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrEmptyInput, "empty version string")
 		}
 		return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected leading whitespace")
