@@ -326,7 +326,11 @@ func (v *Version) String() string {
 }
 
 // MarshalText implements encoding.TextMarshaler for both Version values and *Version pointers.
+// A zero-value Version returns ErrEmptyInput rather than emitting empty text that UnmarshalText would reject.
 func (v Version) MarshalText() ([]byte, error) {
+	if v.segLen == 0 {
+		return nil, ErrEmptyInput
+	}
 	return []byte(v.String()), nil
 }
 

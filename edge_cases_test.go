@@ -805,4 +805,44 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if _, err := Parse("1.2.3.4.5.6"); !errors.Is(err, ErrOverflow) {
 		t.Fatalf("Parse exceeding maxVersionSegments err = %v, want ErrOverflow", err)
 	}
+
+	// 14. Zero-value Version and Constraints reject MarshalText/json.Marshal with ErrEmptyInput
+	// rather than emitting un-unmarshalable empty strings (nil pointers still marshal as JSON null).
+	if _, err := json.Marshal(Version{}); !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("json.Marshal(Version{}) err = %v, want ErrEmptyInput", err)
+	}
+	if _, err := json.Marshal(Constraints{}); !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("json.Marshal(Constraints{}) err = %v, want ErrEmptyInput", err)
+	}
+	if b, err := json.Marshal((*Version)(nil)); err != nil || string(b) != "null" {
+		t.Fatalf("json.Marshal((*Version)(nil)) = (%s, %v), want (null, nil)", string(b), err)
+	}
+	if b, err := json.Marshal((*Constraints)(nil)); err != nil || string(b) != "null" {
+		t.Fatalf("json.Marshal((*Constraints)(nil)) = (%s, %v), want (null, nil)", string(b), err)
+	}
+
+	// 15. Strict mode does not mask illegal characters after 1 or 2 segments as ErrSyntax.
+	strictLexCases := []struct {
+		input   string
+		wantPos int
+	}{
+		{"1@", 1},
+		{"1.2@", 3},
+		{"1_2", 1},
+		{"1.2中文", 3},
+	}
+	for _, tc := range strictLexCases {
+		_, err := ParseStrict(tc.input)
+		if !errors.Is(err, ErrLexical) {
+			t.Errorf("ParseStrict(%q) err = %v, want ErrLexical", tc.input, err)
+			continue
+		}
+		var perr *ParseError
+		if !errors.As(err, &perr) || perr.Pos != tc.wantPos {
+			t.Errorf("ParseStrict(%q) pos = %d, want %d", tc.input, perr.Pos, tc.wantPos)
+		}
+	}
+	if _, err := ParseConstraintsWithOptions(">= 1.2@", StrictOptions()); !errors.Is(err, ErrLexical) {
+		t.Errorf("strict ParseConstraints(\">= 1.2@\") err = %v, want ErrLexical", err)
+	}
 }

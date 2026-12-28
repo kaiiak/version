@@ -244,6 +244,9 @@ func (p *parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	}
 
 	if !isWildcard && !p.opts.AllowArbitrarySegments && v.segLen != 3 {
+		if p.cur.typ == tokIllegal {
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
+		}
 		return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer requires exactly 3 numeric segments, got %d", v.segLen)
 	}
 

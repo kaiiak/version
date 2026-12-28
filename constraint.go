@@ -648,7 +648,11 @@ func (cs *Constraints) String() string {
 }
 
 // MarshalText implements encoding.TextMarshaler for both Constraints values and *Constraints pointers.
+// A zero-value Constraints returns ErrEmptyInput rather than emitting empty text that UnmarshalText would reject.
 func (cs Constraints) MarshalText() ([]byte, error) {
+	if len(cs.groups) == 0 {
+		return nil, ErrEmptyInput
+	}
 	return []byte(cs.String()), nil
 }
 
