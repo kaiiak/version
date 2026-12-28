@@ -329,8 +329,8 @@ func TestVersionNilReceiversAndErrors(t *testing.T) {
 		nilV.MetadataIdents() != nil || nilV.Core() != nil || nilV.String() != "" {
 		t.Fatal("nil *Version accessor returned unexpected non-zero value")
 	}
-	if b, err := nilV.MarshalText(); err != nil || b != nil {
-		t.Fatalf("nil MarshalText = (%v, %v), want (nil, nil)", b, err)
+	if b, err := (Version{}).MarshalText(); err != nil || len(b) != 0 {
+		t.Fatalf("zero Version.MarshalText = (%q, %v), want (\"\", nil)", string(b), err)
 	}
 
 	// ParseError formatting & nil safety.

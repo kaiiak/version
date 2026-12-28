@@ -274,11 +274,8 @@ func (v *Version) String() string {
 	return b.String()
 }
 
-// MarshalText implements encoding.TextMarshaler.
-func (v *Version) MarshalText() ([]byte, error) {
-	if v == nil {
-		return nil, nil
-	}
+// MarshalText implements encoding.TextMarshaler for both Version values and *Version pointers.
+func (v Version) MarshalText() ([]byte, error) {
 	return []byte(v.String()), nil
 }
 

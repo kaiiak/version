@@ -65,10 +65,9 @@ type Constraint struct {
 	Original string   // original text slice for this atomic constraint
 	Pos      int      // 0-based start byte offset in the input string
 
-	upperBuf      [4]uint64
-	upperExtra    []uint64
-	hasUpper      bool
-	upperComputed bool
+	upperBuf   [4]uint64
+	upperExtra []uint64
+	hasUpper   bool
 }
 
 // String returns the canonical string representation of this constraint.
@@ -98,6 +97,8 @@ func (c Constraint) Check(v *Version) bool {
 }
 
 // CheckWithOptions reports whether v satisfies this single constraint under opts.
+// Range upper bounds are computed from the current Op and Version so that manually
+// constructed or mutated Constraint copies always behave consistently.
 func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 	if v == nil {
 		return false
@@ -105,9 +106,8 @@ func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 	if c.Version == nil && c.Op != OpWildcard && c.Op != OpNotWildcard {
 		return false
 	}
-	if !c.upperComputed && isRangeOp(c.Op) {
+	if isRangeOp(c.Op) {
 		c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(c.Op, c.Version)
-		c.upperComputed = true
 	}
 	if !opts.IncludePrerelease && len(v.prerelease) > 0 {
 		if c.Version == nil || len(c.Version.prerelease) == 0 || !c.Version.CoreEqual(v) {
@@ -303,11 +303,10 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 
 			c.Op = OpGreaterThanOrEqual
 			upperC := Constraint{
-				Op:            OpLessThanOrEqual,
-				Version:       upperV,
-				Original:      strings.TrimSpace(p.input[upperPos:p.cur.Pos]),
-				Pos:           upperPos,
-				upperComputed: true,
+				Op:       OpLessThanOrEqual,
+				Version:  upperV,
+				Original: strings.TrimSpace(p.input[upperPos:p.cur.Pos]),
+				Pos:      upperPos,
 			}
 			if len(c.Version.prerelease) > 0 || len(upperV.prerelease) > 0 {
 				g.hasPrerelease = true
@@ -435,11 +434,10 @@ func (p *Parser) parseSingleConstraint() (Constraint, bool, bool, error) {
 	}
 
 	c := Constraint{
-		Op:            op,
-		Version:       v,
-		Original:      raw,
-		Pos:           startPos,
-		upperComputed: true,
+		Op:       op,
+		Version:  v,
+		Original: raw,
+		Pos:      startPos,
 	}
 	c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(op, v)
 	return c, explicitOp, isWildcard, nil
@@ -600,13 +598,12 @@ func (cs *Constraints) Groups() [][]Constraint {
 		items := cs.groups[i].items
 		cp := make([]Constraint, len(items))
 		for j := range items {
-			c := items[j]
-			c.Version = items[j].Version.clone()
-			if len(items[j].upperExtra) > 0 {
-				c.upperExtra = make([]uint64, len(items[j].upperExtra))
-				copy(c.upperExtra, items[j].upperExtra)
+			cp[j] = Constraint{
+				Op:       items[j].Op,
+				Version:  items[j].Version.clone(),
+				Original: items[j].Original,
+				Pos:      items[j].Pos,
 			}
-			cp[j] = c
 		}
 		out[i] = cp
 	}
@@ -638,11 +635,8 @@ func (cs *Constraints) String() string {
 	return strings.Join(groupStrs, " || ")
 }
 
-// MarshalText implements encoding.TextMarshaler.
-func (cs *Constraints) MarshalText() ([]byte, error) {
-	if cs == nil {
-		return nil, nil
-	}
+// MarshalText implements encoding.TextMarshaler for both Constraints values and *Constraints pointers.
+func (cs Constraints) MarshalText() ([]byte, error) {
 	return []byte(cs.String()), nil
 }
 

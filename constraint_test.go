@@ -309,8 +309,8 @@ func TestConstraintsASTAndMarshaling(t *testing.T) {
 	if nilCS.Groups() != nil || nilCS.Original() != "" || nilCS.String() != "" {
 		t.Error("nil Constraints accessors should return zero values")
 	}
-	if b, err := nilCS.MarshalText(); err != nil || b != nil {
-		t.Errorf("nil Constraints.MarshalText = (%v, %v)", b, err)
+	if b, err := (Constraints{}).MarshalText(); err != nil || len(b) != 0 {
+		t.Errorf("zero Constraints.MarshalText = (%q, %v)", string(b), err)
 	}
 	var badCS Constraints
 	if err := badCS.UnmarshalText([]byte("invalid!!")); err == nil {

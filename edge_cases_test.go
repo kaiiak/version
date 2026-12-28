@@ -606,4 +606,68 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if !cUpper.Check(MustParse("1.2.9.9.9")) {
 		t.Error("~> 1.2.3 should match 1.2.9.9.9")
 	}
+
+	// 6. Mutating a Constraint copy's Op or Version recomputes upper bounds accurately.
+	mutCopy := MustParseConstraints("~> 1.2").Groups()[0][0]
+	mutCopy.Op = OpTilde // ~> 1.2 (< 2.0) changed to ~1.2 (< 1.3)
+	if !mutCopy.Check(MustParse("1.2.9")) || mutCopy.Check(MustParse("1.3.0")) {
+		t.Fatal("mutating copied Constraint.Op kept stale upper bound")
+	}
+	if err := mutCopy.Version.UnmarshalText([]byte("3.4")); err != nil {
+		t.Fatalf("mutCopy.Version.UnmarshalText failed: %v", err)
+	}
+	if !mutCopy.Check(MustParse("3.4.5")) || mutCopy.Check(MustParse("3.5.0")) || mutCopy.Check(MustParse("1.2.5")) {
+		t.Fatal("mutating copied Constraint.Version kept stale upper bound")
+	}
+
+	// 7. Strict SemVer wildcard segment count enforcement (<= 3 total segments).
+	for _, okExpr := range []string{"*", "*.*.*", "1.*", "1.x.x", "1.2.*", "!= 1.2.x"} {
+		if _, err := ParseConstraintsWithOptions(okExpr, StrictOptions()); err != nil {
+			t.Errorf("Strict ParseConstraints(%q) unexpected error: %v", okExpr, err)
+		}
+	}
+	for _, badExpr := range []string{"*.*.*.*", "1.2.3.*", "1.2.x.x", "1.2.3.4.*"} {
+		if _, err := ParseConstraintsWithOptions(badExpr, StrictOptions()); !errors.Is(err, ErrSyntax) {
+			t.Errorf("Strict ParseConstraints(%q) err = %v, want ErrSyntax", badExpr, err)
+		}
+		if _, err := ParseConstraints(badExpr); err != nil {
+			t.Errorf("Loose ParseConstraints(%q) unexpected error: %v", badExpr, err)
+		}
+	}
+
+	// 8. JSON marshaling of non-addressable value fields (Version, Constraints) & nil pointers.
+	type valueStruct struct {
+		V    Version      `json:"v"`
+		C    Constraints  `json:"c"`
+		NilV *Version     `json:"nil_v"`
+		NilC *Constraints `json:"nil_c"`
+	}
+	valPayload := valueStruct{
+		V: *MustParse("1.2.3-rc.1"),
+		C: *MustParseConstraints(">= 1.0.0, < 2.0.0"),
+	}
+	var jbuf bytes.Buffer
+	enc := json.NewEncoder(&jbuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(valPayload); err != nil {
+		t.Fatalf("Encode valueStruct failed: %v", err)
+	}
+	wantJSON := `{"v":"1.2.3-rc.1","c":">= 1.0.0, < 2.0.0","nil_v":null,"nil_c":null}`
+	if got := strings.TrimSpace(jbuf.String()); got != wantJSON {
+		t.Fatalf("valueStruct JSON = %s, want %s", got, wantJSON)
+	}
+	var decodedVal valueStruct
+	if err := json.Unmarshal(jbuf.Bytes(), &decodedVal); err != nil {
+		t.Fatalf("Unmarshal valueStruct failed: %v", err)
+	}
+	if !decodedVal.V.Equal(MustParse("1.2.3-rc.1")) || decodedVal.C.String() != ">= 1.0.0, < 2.0.0" || decodedVal.NilV != nil || decodedVal.NilC != nil {
+		t.Fatalf("round-trip valueStruct mismatch: %+v", decodedVal)
+	}
+
+	// 9. Tokenize caps initial allocation on large single-token inputs.
+	largeSpaces := strings.Repeat(" ", 1<<20) // 1 MiB -> only 2 tokens (SPACE + EOF)
+	toks := Tokenize(largeSpaces)
+	if len(toks) != 2 || cap(toks) > 64 {
+		t.Fatalf("Tokenize(1MiB spaces): len=%d cap=%d, want len=2 cap<=64", len(toks), cap(toks))
+	}
 }

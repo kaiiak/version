@@ -154,9 +154,18 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 
 	// Bare wildcard: "*", "x", "X", "*.*.*", "x.x.x"
 	if allowWildcard && isWildcardToken(p.cur) {
+		endPos = p.cur.End()
 		p.advance()
-		if _, err := p.consumeTrailingWildcards(); err != nil {
+		tailEnd, extraWild, err := p.consumeTrailingWildcards()
+		if err != nil {
 			return nil, false, err
+		}
+		if tailEnd > endPos {
+			endPos = tailEnd
+		}
+		totalSegs := 1 + extraWild
+		if !p.opts.AllowArbitrarySegments && totalSegs > 3 {
+			return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer allows at most 3 segments in a wildcard, got %d", totalSegs)
 		}
 		return nil, true, nil
 	}
@@ -203,12 +212,16 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 			isWildcard = true
 			endPos = p.cur.End()
 			p.advance()
-			tailEnd, err := p.consumeTrailingWildcards()
+			tailEnd, extraWild, err := p.consumeTrailingWildcards()
 			if err != nil {
 				return nil, false, err
 			}
 			if tailEnd > endPos {
 				endPos = tailEnd
+			}
+			totalSegs := int(v.segLen) + 1 + extraWild
+			if !p.opts.AllowArbitrarySegments && totalSegs > 3 {
+				return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer allows at most 3 segments in a wildcard, got %d", totalSegs)
 			}
 			break
 		}
@@ -265,27 +278,29 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	return v, isWildcard, nil
 }
 
-func (p *Parser) consumeTrailingWildcards() (int, error) {
+func (p *Parser) consumeTrailingWildcards() (int, int, error) {
 	endPos := 0
+	count := 0
 	for p.cur.Type == TokenDot {
 		dotPos := p.cur.Pos
 		p.advance()
 		if !isWildcardToken(p.cur) {
 			if p.cur.Type == TokenEOF {
-				return 0, newParseError(p.input, dotPos, 1, ErrSyntax, "trailing dot after wildcard")
+				return 0, 0, newParseError(p.input, dotPos, 1, ErrSyntax, "trailing dot after wildcard")
 			}
 			if p.cur.Type == TokenIllegal {
-				return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+				return 0, 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
 			}
-			return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "wildcard must be followed only by wildcard segments, got %q", p.cur.Literal)
+			return 0, 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "wildcard must be followed only by wildcard segments, got %q", p.cur.Literal)
 		}
 		endPos = p.cur.End()
+		count++
 		p.advance()
 	}
 	if err := p.validateAfterWildcard(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return endPos, nil
+	return endPos, count, nil
 }
 
 func (p *Parser) validateAfterWildcard() error {

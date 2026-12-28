@@ -32,8 +32,15 @@ func Tokenize(input string) []Token {
 
 // Tokenize scans from the current position until TokenEOF and returns all scanned tokens.
 func (l *Lexer) Tokenize() []Token {
-	// Pre-size to fit typical version/constraint strings in a single allocation.
-	tokens := make([]Token, 0, len(l.input)/2+8)
+	// Pre-size for typical version/constraint strings in one allocation,
+	// capped to avoid excessive up-front allocation on large single-token inputs.
+	const maxInitialTokenCap = 64
+	rem := len(l.input) - l.pos
+	capHint := rem/2 + 8
+	if capHint > maxInitialTokenCap {
+		capHint = maxInitialTokenCap
+	}
+	tokens := make([]Token, 0, capHint)
 	for {
 		tok := l.NextToken()
 		tokens = append(tokens, tok)
