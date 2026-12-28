@@ -403,19 +403,7 @@ func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
 			if !p.opts.AllowLeadingZeros && len(raw) > 1 && raw[0] == '0' {
 				return nil, "", 0, newParseError(p.input, idStart, len(raw), ErrSyntax, "leading zero in numeric prerelease identifier %q is not allowed", raw)
 			}
-			norm := trimLeadingZeros(raw)
-			num, ok := parseUintFast(norm)
-			if !ok {
-				ident = PrereleaseIdent{Raw: raw, IsNumeric: true}
-				if len(norm) < len(raw) {
-					ident.normNum = norm
-				}
-			} else {
-				ident = PrereleaseIdent{Raw: raw, IsNumeric: true, Num: num}
-				if num == 0 && len(raw) > 1 {
-					ident.normNum = "0"
-				}
-			}
+			ident = newNumericPrereleaseIdent(raw)
 		} else {
 			ident = PrereleaseIdent{Raw: raw, IsNumeric: false}
 		}

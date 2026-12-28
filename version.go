@@ -1,6 +1,7 @@
 package version
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -10,7 +11,27 @@ type PrereleaseIdent struct {
 	Raw       string
 	IsNumeric bool
 	Num       uint64
+	normSrc   string // Raw value for which normNum was computed (guards against manual Raw edits)
 	normNum   string // pre-trimmed subslice of Raw when Raw has leading zeros and Num==0
+}
+
+func newNumericPrereleaseIdent(raw string) PrereleaseIdent {
+	norm := trimLeadingZeros(raw)
+	num, ok := parseUintFast(norm)
+	if !ok {
+		ident := PrereleaseIdent{Raw: raw, IsNumeric: true}
+		if len(norm) < len(raw) {
+			ident.normSrc = raw
+			ident.normNum = norm
+		}
+		return ident
+	}
+	ident := PrereleaseIdent{Raw: raw, IsNumeric: true, Num: num}
+	if num == 0 && len(raw) > 1 {
+		ident.normSrc = raw
+		ident.normNum = "0"
+	}
+	return ident
 }
 
 // String returns the raw identifier text.
@@ -18,12 +39,47 @@ func (p PrereleaseIdent) String() string {
 	return p.Raw
 }
 
+// UnmarshalJSON implements json.Unmarshaler so reusing a PrereleaseIdent target
+// resets all fields and internal normalization caches cleanly.
+func (p *PrereleaseIdent) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Raw       string `json:"Raw"`
+		IsNumeric bool   `json:"IsNumeric"`
+		Num       uint64 `json:"Num"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.IsNumeric && isAllDigits(raw.Raw) {
+		*p = newNumericPrereleaseIdent(raw.Raw)
+		return nil
+	}
+	*p = PrereleaseIdent{
+		Raw:       raw.Raw,
+		IsNumeric: raw.IsNumeric,
+		Num:       raw.Num,
+	}
+	return nil
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p PrereleaseIdent) hasExactNum() bool {
-	return p.Num != 0 || p.normNum == "0" || p.Raw == "0"
+	return p.Num != 0 || p.Raw == "0" || (p.normNum == "0" && p.normSrc == p.Raw)
 }
 
 func (p PrereleaseIdent) normalizedNumeric() string {
-	if p.normNum != "" {
+	if p.normNum != "" && p.normSrc == p.Raw {
 		return p.normNum
 	}
 	return trimLeadingZeros(p.Raw)
@@ -35,7 +91,10 @@ func (p PrereleaseIdent) normalizedNumeric() string {
 //   - Non-numeric identifiers are compared lexically in ASCII sort order.
 func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 	if p.IsNumeric && other.IsNumeric {
-		if p.hasExactNum() && other.hasExactNum() {
+		pExact := p.hasExactNum()
+		oExact := other.hasExactNum()
+		switch {
+		case pExact && oExact:
 			if p.Num < other.Num {
 				return -1
 			}
@@ -43,8 +102,13 @@ func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 				return 1
 			}
 			return 0
+		case pExact:
+			return compareUintAndNumericString(p.Num, other.normalizedNumeric())
+		case oExact:
+			return -compareUintAndNumericString(other.Num, p.normalizedNumeric())
+		default:
+			return compareNormalizedNumericStrings(p.normalizedNumeric(), other.normalizedNumeric())
 		}
-		return compareNormalizedNumericStrings(p.normalizedNumeric(), other.normalizedNumeric())
 	}
 	if p.IsNumeric {
 		return -1
@@ -56,6 +120,21 @@ func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
 		return -1
 	}
 	if p.Raw > other.Raw {
+		return 1
+	}
+	return 0
+}
+
+func compareUintAndNumericString(n uint64, s string) int {
+	other, ok := parseUintFast(s)
+	if !ok {
+		// s overflows uint64, so any uint64 n is strictly smaller.
+		return -1
+	}
+	if n < other {
+		return -1
+	}
+	if n > other {
 		return 1
 	}
 	return 0
