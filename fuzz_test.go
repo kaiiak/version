@@ -14,16 +14,16 @@ func FuzzLexer(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
-		toks := Tokenize(input)
-		if len(toks) == 0 || toks[len(toks)-1].Type != TokenEOF {
+		toks := tokenize(input)
+		if len(toks) == 0 || toks[len(toks)-1].typ != tokEOF {
 			t.Fatalf("missing EOF for %q", input)
 		}
 		offset := 0
 		for _, tok := range toks {
-			if tok.Pos != offset {
-				t.Fatalf("gap in token offsets for %q: got %d, want %d", input, tok.Pos, offset)
+			if tok.pos != offset {
+				t.Fatalf("gap in token offsets for %q: got %d, want %d", input, tok.pos, offset)
 			}
-			offset = tok.End()
+			offset = tok.end()
 		}
 		if offset != len(input) {
 			t.Fatalf("lossy lexing for %q: end=%d, len=%d", input, offset, len(input))

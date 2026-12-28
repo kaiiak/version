@@ -6,32 +6,19 @@ import (
 	"github.com/kaiiak/version"
 )
 
-func ExampleLexer() {
-	tokens := version.Tokenize(">= v1.2.3-rc.1, < 2.0")
-	for _, tok := range tokens {
-		if tok.Type == version.TokenSpace {
-			continue
-		}
-		fmt.Println(tok)
+func ExampleParse() {
+	v := version.MustParse("v1.2.3-rc.1+build.42")
+	fmt.Println(v.String())
+	fmt.Println(v.Major(), v.Minor(), v.Patch())
+	for _, id := range v.PrereleaseIdents() {
+		num, ok := id.Uint64()
+		fmt.Printf("%s numeric=%v num=%d(%v)\n", id.Raw(), id.IsNumeric(), num, ok)
 	}
 	// Output:
-	// GTE(">=")@0
-	// IDENT("v")@3
-	// NUMBER("1")@4
-	// DOT(".")@5
-	// NUMBER("2")@6
-	// DOT(".")@7
-	// NUMBER("3")@8
-	// HYPHEN("-")@9
-	// IDENT("rc")@10
-	// DOT(".")@12
-	// NUMBER("1")@13
-	// COMMA(",")@14
-	// LT("<")@16
-	// NUMBER("2")@18
-	// DOT(".")@19
-	// NUMBER("0")@20
-	// EOF@21
+	// 1.2.3-rc.1+build.42
+	// 1 2 3
+	// rc numeric=false num=0(false)
+	// 1 numeric=true num=1(true)
 }
 
 func ExampleCompare() {

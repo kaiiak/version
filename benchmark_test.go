@@ -21,21 +21,12 @@ func BenchmarkLexer(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(tc.input)))
 			for i := 0; i < b.N; i++ {
-				_ = Tokenize(tc.input)
+				l := lexer{input: tc.input}
+				for l.nextToken().typ != tokEOF {
+				}
 			}
 		})
 	}
-
-	b.Run("StreamNextToken", func(b *testing.B) {
-		input := "v1.2.3-alpha.1+exp.sha.5114f85"
-		b.ReportAllocs()
-		b.SetBytes(int64(len(input)))
-		for i := 0; i < b.N; i++ {
-			l := NewLexer(input)
-			for l.NextToken().Type != TokenEOF {
-			}
-		}
-	})
 }
 
 func BenchmarkParse(b *testing.B) {

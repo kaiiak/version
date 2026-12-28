@@ -184,14 +184,6 @@ func TestConstraintsUpperBoundOverflowSafety(t *testing.T) {
 		t.Error("expected (MaxUint64-1).42 not to match MaxUint64.*")
 	}
 
-	// Defensive bumpVersionSegment out-of-range check and extraSegs carry check.
-	vOne := MustParse("1")
-	if _, _, ok := bumpVersionSegment(vOne, -1); ok {
-		t.Error("bumpVersionSegment(-1) should return false")
-	}
-	if _, _, ok := bumpVersionSegment(vOne, 5); ok {
-		t.Error("bumpVersionSegment(5) should return false")
-	}
 	// Carry across extraSegs -> segBuf[3]: ~> 1.2.3.4.MaxUint64.6 => < 1.2.3.5
 	cCarry := MustParseConstraints("~> 1.2.3.4.18446744073709551615.6")
 	if !cCarry.Check(MustParse("1.2.3.4.18446744073709551615.9")) || cCarry.Check(MustParse("1.2.3.5.0.0")) {
@@ -270,11 +262,14 @@ func TestConstraintsASTAndMarshaling(t *testing.T) {
 	if len(groups) != 2 || len(groups[0]) != 2 || len(groups[1]) != 1 {
 		t.Fatalf("unexpected Groups() shape: %#v", groups)
 	}
-	if groups[0][0].Op != OpGreaterThanOrEqual || groups[0][0].Original != ">= v1.0" || groups[0][0].Pos != 2 {
-		t.Errorf("unexpected groups[0][0]: %#v", groups[0][0])
+	if groups[0][0].Op() != OpGreaterThanOrEqual || groups[0][0].Original() != ">= v1.0" || groups[0][0].Pos() != 2 {
+		t.Errorf("unexpected groups[0][0]: op=%v orig=%q pos=%d", groups[0][0].Op(), groups[0][0].Original(), groups[0][0].Pos())
 	}
 	if !groups[1][0].Check(MustParse("3.9.0")) || groups[1][0].Check(MustParse("4.0.0")) {
 		t.Error("single Constraint.Check failed")
+	}
+	if b, err := groups[1][0].MarshalText(); err != nil || string(b) != "~> 3.1" {
+		t.Errorf("Constraint.MarshalText = (%q, %v), want (\"~> 3.1\", nil)", string(b), err)
 	}
 
 	// JSON round-trip.
@@ -326,14 +321,24 @@ func TestConstraintsASTAndMarshaling(t *testing.T) {
 	if groups[0][0].Check(MustParse("1.5.0-alpha.1")) {
 		t.Error("single non-prerelease Constraint.Check should reject prerelease candidate")
 	}
-	// Unknown operator formatting and evaluation.
+	// Unknown & zero operator formatting.
+	if got := Operator(0).String(); got != "Operator(0)" {
+		t.Errorf("Operator(0).String() = %q", got)
+	}
 	if got := Operator(999).String(); got != "Operator(999)" {
 		t.Errorf("Operator(999).String() = %q", got)
 	}
-	if (Constraint{Op: Operator(999), Version: MustParse("1.0.0")}).Check(MustParse("1.0.0")) {
-		t.Error("unknown operator should return false")
+	// Zero-value Constraint safety.
+	var zeroC Constraint
+	if zeroC.Op() != 0 || zeroC.Version() != nil || zeroC.Original() != "" || zeroC.Pos() != 0 || zeroC.String() != "" {
+		t.Errorf("zero Constraint returned unexpected values: op=%v ver=%v orig=%q pos=%d str=%q",
+			zeroC.Op(), zeroC.Version(), zeroC.Original(), zeroC.Pos(), zeroC.String())
 	}
-	// Constraint.String() variants including wildcards and nil version.
+	if zeroC.Check(MustParse("1.0.0")) || zeroC.CheckWithOptions(MustParse("1.0.0"), CheckOptions{IncludePrerelease: true}) {
+		t.Error("zero Constraint.Check should return false")
+	}
+
+	// Constraint.String() variants including wildcards.
 	strCases := []struct {
 		expr string
 		want string
@@ -347,9 +352,6 @@ func TestConstraintsASTAndMarshaling(t *testing.T) {
 		if got := MustParseConstraints(sc.expr).String(); got != sc.want {
 			t.Errorf("MustParseConstraints(%q).String() = %q, want %q", sc.expr, got, sc.want)
 		}
-	}
-	if got := (Constraint{Op: OpGreaterThan}).String(); got != ">" {
-		t.Errorf("Constraint with nil Version String() = %q, want %q", got, ">")
 	}
 
 	if _, err := ParseConstraintsWithOptions(">= 1.2", StrictOptions()); err == nil {

@@ -5,154 +5,152 @@ import (
 	"testing"
 )
 
+func tokenize(input string) []token {
+	l := lexer{input: input}
+	var tokens []token
+	for {
+		tok := l.nextToken()
+		tokens = append(tokens, tok)
+		if tok.typ == tokEOF {
+			return tokens
+		}
+	}
+}
+
 func TestLexerTokenize(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
-		want  []Token
+		want  []token
 	}{
 		{
 			name:  "empty",
 			input: "",
-			want: []Token{
-				{Type: TokenEOF, Literal: "", Pos: 0},
+			want: []token{
+				{typ: tokEOF, literal: "", pos: 0},
 			},
 		},
 		{
 			name:  "simple semver",
 			input: "1.2.3",
-			want: []Token{
-				{Type: TokenNumber, Literal: "1", Pos: 0},
-				{Type: TokenDot, Literal: ".", Pos: 1},
-				{Type: TokenNumber, Literal: "2", Pos: 2},
-				{Type: TokenDot, Literal: ".", Pos: 3},
-				{Type: TokenNumber, Literal: "3", Pos: 4},
-				{Type: TokenEOF, Literal: "", Pos: 5},
+			want: []token{
+				{typ: tokNumber, literal: "1", pos: 0},
+				{typ: tokDot, literal: ".", pos: 1},
+				{typ: tokNumber, literal: "2", pos: 2},
+				{typ: tokDot, literal: ".", pos: 3},
+				{typ: tokNumber, literal: "3", pos: 4},
+				{typ: tokEOF, literal: "", pos: 5},
 			},
 		},
 		{
 			name:  "full semver with v prefix prerelease and metadata",
 			input: "v1.2.3-alpha.1+exp.sha.5114f85",
-			want: []Token{
-				{Type: TokenIdent, Literal: "v", Pos: 0},
-				{Type: TokenNumber, Literal: "1", Pos: 1},
-				{Type: TokenDot, Literal: ".", Pos: 2},
-				{Type: TokenNumber, Literal: "2", Pos: 3},
-				{Type: TokenDot, Literal: ".", Pos: 4},
-				{Type: TokenNumber, Literal: "3", Pos: 5},
-				{Type: TokenHyphen, Literal: "-", Pos: 6},
-				{Type: TokenIdent, Literal: "alpha", Pos: 7},
-				{Type: TokenDot, Literal: ".", Pos: 12},
-				{Type: TokenNumber, Literal: "1", Pos: 13},
-				{Type: TokenPlus, Literal: "+", Pos: 14},
-				{Type: TokenIdent, Literal: "exp", Pos: 15},
-				{Type: TokenDot, Literal: ".", Pos: 18},
-				{Type: TokenIdent, Literal: "sha", Pos: 19},
-				{Type: TokenDot, Literal: ".", Pos: 22},
-				{Type: TokenNumber, Literal: "5114", Pos: 23},
-				{Type: TokenIdent, Literal: "f", Pos: 27},
-				{Type: TokenNumber, Literal: "85", Pos: 28},
-				{Type: TokenEOF, Literal: "", Pos: 30},
+			want: []token{
+				{typ: tokIdent, literal: "v", pos: 0},
+				{typ: tokNumber, literal: "1", pos: 1},
+				{typ: tokDot, literal: ".", pos: 2},
+				{typ: tokNumber, literal: "2", pos: 3},
+				{typ: tokDot, literal: ".", pos: 4},
+				{typ: tokNumber, literal: "3", pos: 5},
+				{typ: tokHyphen, literal: "-", pos: 6},
+				{typ: tokIdent, literal: "alpha", pos: 7},
+				{typ: tokDot, literal: ".", pos: 12},
+				{typ: tokNumber, literal: "1", pos: 13},
+				{typ: tokPlus, literal: "+", pos: 14},
+				{typ: tokIdent, literal: "exp", pos: 15},
+				{typ: tokDot, literal: ".", pos: 18},
+				{typ: tokIdent, literal: "sha", pos: 19},
+				{typ: tokDot, literal: ".", pos: 22},
+				{typ: tokNumber, literal: "5114", pos: 23},
+				{typ: tokIdent, literal: "f", pos: 27},
+				{typ: tokNumber, literal: "85", pos: 28},
+				{typ: tokEOF, literal: "", pos: 30},
 			},
 		},
 		{
 			name:  "constraint operators",
 			input: "= == != < <= > >= ~> ~ ^ || , *",
-			want: []Token{
-				{Type: TokenEq, Literal: "=", Pos: 0},
-				{Type: TokenSpace, Literal: " ", Pos: 1},
-				{Type: TokenEq, Literal: "==", Pos: 2},
-				{Type: TokenSpace, Literal: " ", Pos: 4},
-				{Type: TokenNeq, Literal: "!=", Pos: 5},
-				{Type: TokenSpace, Literal: " ", Pos: 7},
-				{Type: TokenLt, Literal: "<", Pos: 8},
-				{Type: TokenSpace, Literal: " ", Pos: 9},
-				{Type: TokenLte, Literal: "<=", Pos: 10},
-				{Type: TokenSpace, Literal: " ", Pos: 12},
-				{Type: TokenGt, Literal: ">", Pos: 13},
-				{Type: TokenSpace, Literal: " ", Pos: 14},
-				{Type: TokenGte, Literal: ">=", Pos: 15},
-				{Type: TokenSpace, Literal: " ", Pos: 17},
-				{Type: TokenPessimistic, Literal: "~>", Pos: 18},
-				{Type: TokenSpace, Literal: " ", Pos: 20},
-				{Type: TokenTilde, Literal: "~", Pos: 21},
-				{Type: TokenSpace, Literal: " ", Pos: 22},
-				{Type: TokenCaret, Literal: "^", Pos: 23},
-				{Type: TokenSpace, Literal: " ", Pos: 24},
-				{Type: TokenOr, Literal: "||", Pos: 25},
-				{Type: TokenSpace, Literal: " ", Pos: 27},
-				{Type: TokenComma, Literal: ",", Pos: 28},
-				{Type: TokenSpace, Literal: " ", Pos: 29},
-				{Type: TokenWildcard, Literal: "*", Pos: 30},
-				{Type: TokenEOF, Literal: "", Pos: 31},
+			want: []token{
+				{typ: tokEq, literal: "=", pos: 0},
+				{typ: tokSpace, literal: " ", pos: 1},
+				{typ: tokEq, literal: "==", pos: 2},
+				{typ: tokSpace, literal: " ", pos: 4},
+				{typ: tokNeq, literal: "!=", pos: 5},
+				{typ: tokSpace, literal: " ", pos: 7},
+				{typ: tokLt, literal: "<", pos: 8},
+				{typ: tokSpace, literal: " ", pos: 9},
+				{typ: tokLte, literal: "<=", pos: 10},
+				{typ: tokSpace, literal: " ", pos: 12},
+				{typ: tokGt, literal: ">", pos: 13},
+				{typ: tokSpace, literal: " ", pos: 14},
+				{typ: tokGte, literal: ">=", pos: 15},
+				{typ: tokSpace, literal: " ", pos: 17},
+				{typ: tokPessimistic, literal: "~>", pos: 18},
+				{typ: tokSpace, literal: " ", pos: 20},
+				{typ: tokTilde, literal: "~", pos: 21},
+				{typ: tokSpace, literal: " ", pos: 22},
+				{typ: tokCaret, literal: "^", pos: 23},
+				{typ: tokSpace, literal: " ", pos: 24},
+				{typ: tokOr, literal: "||", pos: 25},
+				{typ: tokSpace, literal: " ", pos: 27},
+				{typ: tokComma, literal: ",", pos: 28},
+				{typ: tokSpace, literal: " ", pos: 29},
+				{typ: tokWildcard, literal: "*", pos: 30},
+				{typ: tokEOF, literal: "", pos: 31},
 			},
 		},
 		{
 			name:  "illegal tokens including incomplete ops and utf8 runes",
 			input: "!|@中文",
-			want: []Token{
-				{Type: TokenIllegal, Literal: "!", Pos: 0},
-				{Type: TokenIllegal, Literal: "|", Pos: 1},
-				{Type: TokenIllegal, Literal: "@", Pos: 2},
-				{Type: TokenIllegal, Literal: "中", Pos: 3},
-				{Type: TokenIllegal, Literal: "文", Pos: 6},
-				{Type: TokenEOF, Literal: "", Pos: 9},
+			want: []token{
+				{typ: tokIllegal, literal: "!", pos: 0},
+				{typ: tokIllegal, literal: "|", pos: 1},
+				{typ: tokIllegal, literal: "@", pos: 2},
+				{typ: tokIllegal, literal: "中", pos: 3},
+				{typ: tokIllegal, literal: "文", pos: 6},
+				{typ: tokEOF, literal: "", pos: 9},
 			},
 		},
 		{
 			name:  "whitespace variants collapsed",
 			input: " \t\r\n1.0",
-			want: []Token{
-				{Type: TokenSpace, Literal: " \t\r\n", Pos: 0},
-				{Type: TokenNumber, Literal: "1", Pos: 4},
-				{Type: TokenDot, Literal: ".", Pos: 5},
-				{Type: TokenNumber, Literal: "0", Pos: 6},
-				{Type: TokenEOF, Literal: "", Pos: 7},
+			want: []token{
+				{typ: tokSpace, literal: " \t\r\n", pos: 0},
+				{typ: tokNumber, literal: "1", pos: 4},
+				{typ: tokDot, literal: ".", pos: 5},
+				{typ: tokNumber, literal: "0", pos: 6},
+				{typ: tokEOF, literal: "", pos: 7},
 			},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Tokenize(tc.input)
+			got := tokenize(tc.input)
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Tokenize(%q)\ngot:  %#v\nwant: %#v", tc.input, got, tc.want)
+				t.Fatalf("tokenize(%q)\ngot:  %#v\nwant: %#v", tc.input, got, tc.want)
 			}
-			// Verify End() invariant and lossless coverage of all input bytes.
+			// Verify end() invariant and lossless coverage of all input bytes.
 			offset := 0
 			for _, tok := range got {
-				if tok.Pos != offset {
-					t.Errorf("token %s: Pos=%d, want %d", tok, tok.Pos, offset)
+				if tok.pos != offset {
+					t.Errorf("token %+v: pos=%d, want %d", tok, tok.pos, offset)
 				}
-				offset = tok.End()
+				offset = tok.end()
 			}
 			if offset != len(tc.input) {
-				t.Errorf("final End()=%d, want len(input)=%d", offset, len(tc.input))
+				t.Errorf("final end()=%d, want len(input)=%d", offset, len(tc.input))
 			}
 		})
 	}
 }
 
-func TestLexerResetAndTokenFormatting(t *testing.T) {
-	l := NewLexer("v1.0")
-	first := l.Tokenize()
-	l.Reset()
-	second := l.Tokenize()
-	if !reflect.DeepEqual(first, second) {
-		t.Fatalf("Reset() produced different tokens: %v vs %v", first, second)
+func TestLexerRepeatedEOF(t *testing.T) {
+	l := lexer{input: "v1.0"}
+	for l.nextToken().typ != tokEOF {
 	}
-	// Repeated NextToken after EOF keeps returning EOF at len(input).
-	if eof := l.NextToken(); eof.Type != TokenEOF || eof.Pos != len(l.Input()) {
-		t.Fatalf("expected EOF@%d, got %s", len(l.Input()), eof)
-	}
-
-	if got := (Token{Type: TokenNumber, Literal: "42", Pos: 3}).String(); got != `NUMBER("42")@3` {
-		t.Errorf("Token.String() = %q, want %q", got, `NUMBER("42")@3`)
-	}
-	if got := (Token{Type: TokenEOF, Pos: 5}).String(); got != "EOF@5" {
-		t.Errorf("EOF Token.String() = %q, want %q", got, "EOF@5")
-	}
-	if got := TokenType(999).String(); got != "TokenType(999)" {
-		t.Errorf("unknown TokenType.String() = %q", got)
+	// Repeated nextToken after EOF keeps returning EOF at len(input).
+	if eof := l.nextToken(); eof.typ != tokEOF || eof.pos != len(l.input) {
+		t.Fatalf("expected EOF@%d, got %+v", len(l.input), eof)
 	}
 }

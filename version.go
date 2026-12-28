@@ -1,119 +1,62 @@
 package version
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 )
 
-// PrereleaseIdent represents a single dot-separated identifier in a prerelease tag.
+// PrereleaseIdent represents a single immutable dot-separated identifier in a prerelease tag.
 type PrereleaseIdent struct {
-	Raw           string
-	normSrc       string // Raw snapshot for which cached numeric fields were computed
-	Num           uint64
-	parsedNum     uint64 // immutable internal copy of Num derived from normSrc
-	leadZeros     int    // byte offset of first non-zero digit (or last '0') in normSrc
-	IsNumeric     bool
-	parsedNumeric bool // immutable numeric classification derived from normSrc
-	numValid      bool // true iff normSrc[leadZeros:] fits in uint64
+	raw       string
+	num       uint64
+	leadZeros int // byte offset of first non-zero digit (or last '0') in raw
+	isNumeric bool
+	numValid  bool // true iff raw[leadZeros:] fits in uint64
 }
 
 func newNumericPrereleaseIdent(raw string) PrereleaseIdent {
 	norm := trimLeadingZeros(raw)
 	num, ok := parseUintFast(norm)
 	return PrereleaseIdent{
-		Raw:           raw,
-		normSrc:       raw,
-		Num:           num,
-		parsedNum:     num,
-		leadZeros:     len(raw) - len(norm),
-		IsNumeric:     true,
-		parsedNumeric: true,
-		numValid:      ok,
+		raw:       raw,
+		num:       num,
+		leadZeros: len(raw) - len(norm),
+		isNumeric: true,
+		numValid:  ok,
 	}
 }
 
 func newAlphanumericPrereleaseIdent(raw string) PrereleaseIdent {
 	return PrereleaseIdent{
-		Raw:           raw,
-		normSrc:       raw,
-		IsNumeric:     false,
-		parsedNumeric: false,
+		raw: raw,
 	}
+}
+
+// Raw returns the exact identifier text as parsed.
+func (p PrereleaseIdent) Raw() string {
+	return p.raw
 }
 
 // String returns the raw identifier text.
 func (p PrereleaseIdent) String() string {
-	return p.Raw
+	return p.raw
 }
 
-// UnmarshalJSON implements json.Unmarshaler so reusing a PrereleaseIdent target
-// resets internal caches and validates SemVer 2.0.0 prerelease syntax and IsNumeric consistency.
-func (p *PrereleaseIdent) UnmarshalJSON(data []byte) error {
-	var raw struct {
-		Raw       string `json:"Raw"`
-		IsNumeric bool   `json:"IsNumeric"`
-		Num       uint64 `json:"Num"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	if !isValidPrereleaseRaw(raw.Raw) {
-		return newParseError(raw.Raw, 0, len(raw.Raw), ErrSyntax, "invalid prerelease identifier %q", raw.Raw)
-	}
-	allDigits := isAllDigits(raw.Raw)
-	if raw.IsNumeric {
-		if !allDigits {
-			return newParseError(raw.Raw, 0, len(raw.Raw), ErrSyntax, "numeric prerelease identifier %q must contain only ASCII digits", raw.Raw)
-		}
-		*p = newNumericPrereleaseIdent(raw.Raw)
-		return nil
-	}
-	if allDigits {
-		return newParseError(raw.Raw, 0, len(raw.Raw), ErrSyntax, "all-digit prerelease identifier %q must have IsNumeric=true", raw.Raw)
-	}
-	*p = newAlphanumericPrereleaseIdent(raw.Raw)
-	return nil
+// IsNumeric reports whether this identifier consists solely of ASCII digits.
+func (p PrereleaseIdent) IsNumeric() bool {
+	return p.isNumeric
 }
 
-func isValidPrereleaseRaw(s string) bool {
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if !isDigit(b) && !isLetter(b) && b != '-' {
-			return false
-		}
-	}
-	return len(s) > 0
+// Uint64 returns the parsed uint64 value of a numeric identifier.
+// It returns (0, false) for non-numeric identifiers, zero values, or numeric identifiers
+// that exceed uint64 range.
+func (p PrereleaseIdent) Uint64() (uint64, bool) {
+	return p.num, p.numValid
 }
 
-func isAllDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if !isDigit(s[i]) {
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
-func (p PrereleaseIdent) isEffectiveNumeric() bool {
-	if p.Raw == "" {
-		return false
-	}
-	if p.normSrc == p.Raw {
-		return p.parsedNumeric
-	}
-	return isAllDigits(p.Raw)
-}
-
-func (p PrereleaseIdent) hasExactNum() bool {
-	return p.numValid && p.Raw != "" && p.normSrc == p.Raw
-}
-
-func (p PrereleaseIdent) normalizedNumeric() string {
-	if p.Raw != "" && p.normSrc == p.Raw {
-		return p.Raw[p.leadZeros:]
-	}
-	return trimLeadingZeros(p.Raw)
+// MarshalText implements encoding.TextMarshaler for PrereleaseIdent.
+func (p PrereleaseIdent) MarshalText() ([]byte, error) {
+	return []byte(p.raw), nil
 }
 
 // Compare compares two prerelease identifiers according to SemVer 2.0.0 §11.4:
@@ -121,53 +64,36 @@ func (p PrereleaseIdent) normalizedNumeric() string {
 //   - Numeric identifiers always have lower precedence than non-numeric identifiers.
 //   - Non-numeric identifiers are compared lexically in ASCII sort order.
 func (p PrereleaseIdent) Compare(other PrereleaseIdent) int {
-	pNum := p.isEffectiveNumeric()
-	oNum := other.isEffectiveNumeric()
-	if pNum && oNum {
-		pExact := p.hasExactNum()
-		oExact := other.hasExactNum()
+	if p.isNumeric && other.isNumeric {
 		switch {
-		case pExact && oExact:
-			if p.parsedNum < other.parsedNum {
+		case p.numValid && other.numValid:
+			if p.num < other.num {
 				return -1
 			}
-			if p.parsedNum > other.parsedNum {
+			if p.num > other.num {
 				return 1
 			}
 			return 0
-		case pExact:
-			return compareUintAndNumericString(p.parsedNum, other.normalizedNumeric())
-		case oExact:
-			return -compareUintAndNumericString(other.parsedNum, p.normalizedNumeric())
+		case p.numValid:
+			// p fits in uint64 while other overflows uint64, so p < other.
+			return -1
+		case other.numValid:
+			// other fits in uint64 while p overflows uint64, so p > other.
+			return 1
 		default:
-			return compareNormalizedNumericStrings(p.normalizedNumeric(), other.normalizedNumeric())
+			return compareNormalizedNumericStrings(p.raw[p.leadZeros:], other.raw[other.leadZeros:])
 		}
 	}
-	if pNum {
+	if p.isNumeric {
 		return -1
 	}
-	if oNum {
+	if other.isNumeric {
 		return 1
 	}
-	if p.Raw < other.Raw {
+	if p.raw < other.raw {
 		return -1
 	}
-	if p.Raw > other.Raw {
-		return 1
-	}
-	return 0
-}
-
-func compareUintAndNumericString(n uint64, s string) int {
-	other, ok := parseUintFast(s)
-	if !ok {
-		// s overflows uint64, so any uint64 n is strictly smaller.
-		return -1
-	}
-	if n < other {
-		return -1
-	}
-	if n > other {
+	if p.raw > other.raw {
 		return 1
 	}
 	return 0
@@ -370,28 +296,6 @@ func (v *Version) String() string {
 		return ""
 	}
 	var b strings.Builder
-	v.writeCore(&b)
-	if v.prereleaseRaw != "" {
-		b.WriteByte('-')
-		b.WriteString(v.prereleaseRaw)
-	}
-	if v.metadataRaw != "" {
-		b.WriteByte('+')
-		b.WriteString(v.metadataRaw)
-	}
-	return b.String()
-}
-
-func (v *Version) coreString() string {
-	if v == nil || v.segLen == 0 {
-		return ""
-	}
-	var b strings.Builder
-	v.writeCore(&b)
-	return b.String()
-}
-
-func (v *Version) writeCore(b *strings.Builder) {
 	n := int(v.segLen)
 	if n > 4 {
 		n = 4
@@ -410,6 +314,15 @@ func (v *Version) writeCore(b *strings.Builder) {
 	for i := 0; i < trailingZeros; i++ {
 		b.WriteString(".0")
 	}
+	if v.prereleaseRaw != "" {
+		b.WriteByte('-')
+		b.WriteString(v.prereleaseRaw)
+	}
+	if v.metadataRaw != "" {
+		b.WriteByte('+')
+		b.WriteString(v.metadataRaw)
+	}
+	return b.String()
 }
 
 // MarshalText implements encoding.TextMarshaler for both Version values and *Version pointers.

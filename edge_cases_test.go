@@ -11,20 +11,6 @@ import (
 )
 
 func TestEdgeCasesNilAndZeroValues(t *testing.T) {
-	// NewParser(nil, ...) must not panic and should behave like an empty input stream.
-	p := NewParser(nil, LooseOptions())
-	if _, err := p.ParseVersion(); !errors.Is(err, ErrEmptyInput) {
-		t.Fatalf("NewParser(nil).ParseVersion() err = %v, want ErrEmptyInput", err)
-	}
-	// Reusing an exhausted parser must return ErrEmptyInput cleanly.
-	p2 := NewParser(NewLexer("1.2.3"), LooseOptions())
-	if v, err := p2.ParseVersion(); err != nil || v.String() != "1.2.3" {
-		t.Fatalf("first ParseVersion() = (%v, %v)", v, err)
-	}
-	if _, err := p2.ParseVersion(); !errors.Is(err, ErrEmptyInput) {
-		t.Fatalf("second ParseVersion() err = %v, want ErrEmptyInput", err)
-	}
-
 	// Nil receiver UnmarshalText must return ErrNilReceiver rather than panicking.
 	var nilV *Version
 	if err := nilV.UnmarshalText([]byte("1.2.3")); !errors.Is(err, ErrNilReceiver) {
@@ -35,23 +21,34 @@ func TestEdgeCasesNilAndZeroValues(t *testing.T) {
 		t.Fatalf("(*Constraints)(nil).UnmarshalText() = %v, want ErrNilReceiver", err)
 	}
 
-	// Manually constructed Constraint with nil Version must never panic on Check.
+	// Zero-value Constraint must never panic and must reject all candidates.
 	target := MustParse("1.2.3")
-	for _, op := range []Operator{
-		OpEqual, OpNotEqual, OpLessThan, OpLessThanOrEqual,
-		OpGreaterThan, OpGreaterThanOrEqual, OpPessimistic, OpTilde, OpCaret,
-	} {
-		c := Constraint{Op: op}
-		if c.Check(target) {
-			t.Errorf("Constraint{Op:%s, Version:nil}.Check(%s) = true, want false", op, target)
-		}
+	var zeroC Constraint
+	if zeroC.Op() != 0 || zeroC.Version() != nil || zeroC.Original() != "" || zeroC.Pos() != 0 || zeroC.String() != "" {
+		t.Fatalf("zero Constraint had unexpected state: op=%v str=%q", zeroC.Op(), zeroC.String())
 	}
-	// Bare wildcard with nil Version is valid and matches non-prerelease versions.
-	if !(Constraint{Op: OpWildcard}).Check(target) {
-		t.Error("Constraint{Op:OpWildcard}.Check(1.2.3) should be true")
+	if b, err := zeroC.MarshalText(); err != nil || len(b) != 0 {
+		t.Fatalf("zero Constraint.MarshalText = (%q, %v)", string(b), err)
 	}
-	if (Constraint{Op: OpNotWildcard}).Check(target) {
-		t.Error("Constraint{Op:OpNotWildcard}.Check(1.2.3) should be false")
+	if zeroC.Check(target) || zeroC.CheckWithOptions(target, CheckOptions{IncludePrerelease: true}) {
+		t.Error("zero Constraint.Check must return false")
+	}
+
+	// Zero-value PrereleaseIdent safety and strict weak ordering.
+	var zeroPre PrereleaseIdent
+	if zeroPre.Raw() != "" || zeroPre.String() != "" || zeroPre.IsNumeric() {
+		t.Fatalf("zero PrereleaseIdent had unexpected state: %q %v", zeroPre.Raw(), zeroPre.IsNumeric())
+	}
+	if n, ok := zeroPre.Uint64(); n != 0 || ok {
+		t.Fatalf("zero PrereleaseIdent.Uint64() = (%d, %v), want (0, false)", n, ok)
+	}
+	if b, err := zeroPre.MarshalText(); err != nil || len(b) != 0 {
+		t.Fatalf("zero PrereleaseIdent.MarshalText = (%q, %v)", string(b), err)
+	}
+	numZero := MustParse("1.0.0-0").PrereleaseIdents()[0]
+	alphaIdent := MustParse("1.0.0-alpha").PrereleaseIdents()[0]
+	if zeroPre.Compare(zeroPre) != 0 || numZero.Compare(zeroPre) >= 0 || zeroPre.Compare(numZero) <= 0 || zeroPre.Compare(alphaIdent) >= 0 || alphaIdent.Compare(zeroPre) <= 0 {
+		t.Fatal("zero PrereleaseIdent broke strict weak ordering")
 	}
 
 	// Zero-value &Version{} safety and reuse via UnmarshalText.
@@ -515,12 +512,8 @@ func TestEdgeCasesJSONEncoding(t *testing.T) {
 	}
 }
 
-// TestEdgeCasesReviewRegressions covers the 5 PR review findings:
-//  1. Value-copy safety of Version (no self-referencing segBuf slice).
-//  2. Manually constructed range Constraints compute upper bounds on demand.
-//  3. Constraints.Groups() returns a true deep copy isolated from mutation.
-//  4. Whitespace-only version strings return ErrEmptyInput consistently with ParseConstraints.
-//  5. Deep 5+ segment upper-bound comparisons when segBuf matches and extraSegs differs.
+// TestEdgeCasesReviewRegressions covers regression scenarios for immutability,
+// strict/loose parsing boundaries, normalization, zero-allocation fast paths, and overflow caps.
 func TestEdgeCasesReviewRegressions(t *testing.T) {
 	// 1. Version value-copy safety (both <=4 segments and 5+ segments).
 	v1 := MustParse("1.2.3-alpha.1+build.1")
@@ -541,47 +534,46 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Fatalf("5-segment value copy corrupted: %q", v5Copy.String())
 	}
 
-	// 2. Manually constructed range Constraints must enforce upper bounds.
-	manualRangeCases := []struct {
-		c    Constraint
-		pass string
-		fail string
-	}{
-		{Constraint{Op: OpPessimistic, Version: MustParse("1.2")}, "1.9.0", "2.0.0"},
-		{Constraint{Op: OpPessimistic, Version: MustParse("1.2.3")}, "1.2.9", "1.3.0"},
-		{Constraint{Op: OpTilde, Version: MustParse("1.2.3")}, "1.2.9", "1.3.0"},
-		{Constraint{Op: OpCaret, Version: MustParse("1.2.3")}, "1.9.9", "2.0.0"},
-		{Constraint{Op: OpCaret, Version: MustParse("0.2.3")}, "0.2.9", "0.3.0"},
-		{Constraint{Op: OpWildcard, Version: MustParse("1.2")}, "1.2.9", "1.3.0"},
-		{Constraint{Op: OpNotWildcard, Version: MustParse("1.2")}, "1.3.0", "1.2.5"},
-	}
-	for _, tc := range manualRangeCases {
-		if !tc.c.Check(MustParse(tc.pass)) {
-			t.Errorf("manual %s should match %s", tc.c, tc.pass)
-		}
-		if tc.c.Check(MustParse(tc.fail)) {
-			t.Errorf("manual %s must NOT match %s", tc.c, tc.fail)
-		}
-	}
-
-	// 3. Groups() returns a true deep copy: mutating Version or slices cannot affect original Constraints.
+	// 2. Groups() and Constraint.Version() immutability: mutating returned Version, Groups slice,
+	// or parent Constraints via UnmarshalText cannot affect either Constraint or original Constraints.
 	orig := MustParseConstraints("~> 1.2.3.4.5.6-rc.1+meta.1")
 	groups := orig.Groups()
-	if err := groups[0][0].Version.UnmarshalText([]byte("9.9.9")); err != nil {
-		t.Fatalf("mutating copy failed: %v", err)
+	cCopy := groups[0][0]
+	verCopy := cCopy.Version()
+	if err := verCopy.UnmarshalText([]byte("9.9.9")); err != nil {
+		t.Fatalf("mutating Version() copy failed: %v", err)
 	}
+	groups[0][0] = Constraint{}
 	if !orig.Check(MustParse("1.2.3.4.5.7")) || orig.Check(MustParse("1.2.3.4.6.0")) {
-		t.Fatal("mutating Groups() copy corrupted original Constraints")
+		t.Fatal("mutating Groups() / Version() copy corrupted original Constraints")
 	}
-	if orig.Groups()[0][0].Version.String() != "1.2.3.4.5.6-rc.1+meta.1" {
-		t.Fatalf("original Constraints Version mutated: %q", orig.Groups()[0][0].Version.String())
+	if !cCopy.Check(MustParse("1.2.3.4.5.7")) || cCopy.Check(MustParse("1.2.3.4.6.0")) {
+		t.Fatal("mutating Version() copy corrupted Constraint")
 	}
-	// Verify clone of nil *Version returns nil cleanly.
-	if MustParseConstraints("*").Groups()[0][0].Version != nil {
-		t.Fatal("wildcard '*' Group Version should remain nil")
+	if cCopy.Version().String() != "1.2.3.4.5.6-rc.1+meta.1" {
+		t.Fatalf("Constraint Version mutated: %q", cCopy.Version().String())
+	}
+	if err := orig.UnmarshalText([]byte(">= 9.0.0")); err != nil {
+		t.Fatalf("orig.UnmarshalText failed: %v", err)
+	}
+	if !cCopy.Check(MustParse("1.2.3.4.5.7")) || cCopy.Check(MustParse("9.5.0")) {
+		t.Fatal("mutating parent Constraints corrupted previously extracted Constraint")
+	}
+	// Bare wildcard Version() returns nil cleanly.
+	if MustParseConstraints("*").Groups()[0][0].Version() != nil {
+		t.Fatal("wildcard '*' Group Version() should return nil")
+	}
+	// Extracted range Constraint.Check executes with zero heap allocations.
+	vInRange := MustParse("1.2.3.4.5.7")
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !cCopy.Check(vInRange) {
+			t.Fatal("expected match")
+		}
+	}); allocs != 0 {
+		t.Fatalf("Constraint.Check allocated %.1f allocs/op, want 0", allocs)
 	}
 
-	// 4. Whitespace-only input returns ErrEmptyInput for both Parse and ParseStrict;
+	// 3. Whitespace-only input returns ErrEmptyInput for both Parse and ParseStrict;
 	// leading whitespace before a version still returns ErrSyntax.
 	for _, ws := range []string{" ", "   ", "\t\r\n"} {
 		if _, err := Parse(ws); !errors.Is(err, ErrEmptyInput) {
@@ -595,7 +587,7 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Errorf("Parse(\" 1.2.3\") err = %v, want ErrSyntax", err)
 	}
 
-	// 5. belowUpper when v.segBuf == c.upperBuf and v.extraSegs != nil.
+	// 4. belowUpper when v.segBuf == c.upperBuf and v.extraSegs != nil.
 	cUpper := MustParseConstraints("~> 1.2.3")
 	if cUpper.Check(MustParse("1.3.0.0.1")) {
 		t.Error("~> 1.2.3 must reject 1.3.0.0.1")
@@ -607,20 +599,7 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Error("~> 1.2.3 should match 1.2.9.9.9")
 	}
 
-	// 6. Mutating a Constraint copy's Op or Version recomputes upper bounds accurately.
-	mutCopy := MustParseConstraints("~> 1.2").Groups()[0][0]
-	mutCopy.Op = OpTilde // ~> 1.2 (< 2.0) changed to ~1.2 (< 1.3)
-	if !mutCopy.Check(MustParse("1.2.9")) || mutCopy.Check(MustParse("1.3.0")) {
-		t.Fatal("mutating copied Constraint.Op kept stale upper bound")
-	}
-	if err := mutCopy.Version.UnmarshalText([]byte("3.4")); err != nil {
-		t.Fatalf("mutCopy.Version.UnmarshalText failed: %v", err)
-	}
-	if !mutCopy.Check(MustParse("3.4.5")) || mutCopy.Check(MustParse("3.5.0")) || mutCopy.Check(MustParse("1.2.5")) {
-		t.Fatal("mutating copied Constraint.Version kept stale upper bound")
-	}
-
-	// 7. Strict SemVer wildcard segment count enforcement (<= 3 total segments).
+	// 5. Strict SemVer wildcard segment count enforcement (<= 3 total segments).
 	for _, okExpr := range []string{"*", "*.*.*", "1.*", "1.x.x", "1.2.*", "!= 1.2.x"} {
 		if _, err := ParseConstraintsWithOptions(okExpr, StrictOptions()); err != nil {
 			t.Errorf("Strict ParseConstraints(%q) unexpected error: %v", okExpr, err)
@@ -635,16 +614,22 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		}
 	}
 
-	// 8. JSON marshaling of non-addressable value fields (Version, Constraints) & nil pointers.
+	// 6. JSON marshaling of non-addressable value fields (Version, Constraints, Constraint, PrereleaseIdent) & nil pointers.
 	type valueStruct struct {
-		V    Version      `json:"v"`
-		C    Constraints  `json:"c"`
-		NilV *Version     `json:"nil_v"`
-		NilC *Constraints `json:"nil_c"`
+		V    Version         `json:"v"`
+		C    Constraints     `json:"c"`
+		Atom Constraint      `json:"atom"`
+		Pre  PrereleaseIdent `json:"pre"`
+		NilV *Version        `json:"nil_v"`
+		NilC *Constraints    `json:"nil_c"`
 	}
+	vSample := MustParse("1.2.3-rc.1")
+	cSample := MustParseConstraints(">= 1.0.0, < 2.0.0")
 	valPayload := valueStruct{
-		V: *MustParse("1.2.3-rc.1"),
-		C: *MustParseConstraints(">= 1.0.0, < 2.0.0"),
+		V:    *vSample,
+		C:    *cSample,
+		Atom: cSample.Groups()[0][0],
+		Pre:  vSample.PrereleaseIdents()[0],
 	}
 	var jbuf bytes.Buffer
 	enc := json.NewEncoder(&jbuf)
@@ -652,26 +637,25 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 	if err := enc.Encode(valPayload); err != nil {
 		t.Fatalf("Encode valueStruct failed: %v", err)
 	}
-	wantJSON := `{"v":"1.2.3-rc.1","c":">= 1.0.0, < 2.0.0","nil_v":null,"nil_c":null}`
+	wantJSON := `{"v":"1.2.3-rc.1","c":">= 1.0.0, < 2.0.0","atom":">= 1.0.0","pre":"rc","nil_v":null,"nil_c":null}`
 	if got := strings.TrimSpace(jbuf.String()); got != wantJSON {
 		t.Fatalf("valueStruct JSON = %s, want %s", got, wantJSON)
 	}
-	var decodedVal valueStruct
+	type roundTripStruct struct {
+		V    Version      `json:"v"`
+		C    Constraints  `json:"c"`
+		NilV *Version     `json:"nil_v"`
+		NilC *Constraints `json:"nil_c"`
+	}
+	var decodedVal roundTripStruct
 	if err := json.Unmarshal(jbuf.Bytes(), &decodedVal); err != nil {
-		t.Fatalf("Unmarshal valueStruct failed: %v", err)
+		t.Fatalf("Unmarshal roundTripStruct failed: %v", err)
 	}
-	if !decodedVal.V.Equal(MustParse("1.2.3-rc.1")) || decodedVal.C.String() != ">= 1.0.0, < 2.0.0" || decodedVal.NilV != nil || decodedVal.NilC != nil {
-		t.Fatalf("round-trip valueStruct mismatch: %+v", decodedVal)
-	}
-
-	// 9. Tokenize caps initial allocation on large single-token inputs.
-	largeSpaces := strings.Repeat(" ", 1<<20) // 1 MiB -> only 2 tokens (SPACE + EOF)
-	toks := Tokenize(largeSpaces)
-	if len(toks) != 2 || cap(toks) > 64 {
-		t.Fatalf("Tokenize(1MiB spaces): len=%d cap=%d, want len=2 cap<=64", len(toks), cap(toks))
+	if !decodedVal.V.Equal(vSample) || decodedVal.C.String() != ">= 1.0.0, < 2.0.0" || decodedVal.NilV != nil || decodedVal.NilC != nil {
+		t.Fatalf("round-trip roundTripStruct mismatch: %+v", decodedVal)
 	}
 
-	// 10. Wildcard lower bound includes prereleases of the lower core version when prereleases are permitted.
+	// 7. Wildcard lower bound includes prereleases of the lower core version when prereleases are permitted.
 	preWild := MustParseConstraints("1.2.*, >= 1.2.0-alpha.1")
 	if !preWild.Check(MustParse("1.2.0-beta.1")) || preWild.Check(MustParse("1.2.0-alpha.0")) {
 		t.Fatal("1.2.*, >= 1.2.0-alpha.1 failed on lower-bound prereleases")
@@ -689,7 +673,7 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Fatal("!= 1.2.* with IncludePrerelease failed on boundary prereleases")
 	}
 
-	// 11. Strict mode rejects a 4th segment immediately at the 3rd dot without scanning remaining segments.
+	// 8. Strict mode rejects a 4th segment immediately at the 3rd dot without scanning remaining segments.
 	hugeStrict := "1.2.3." + strings.Repeat("4.", 50000) + "5"
 	if _, err := ParseStrict(hugeStrict); !errors.Is(err, ErrSyntax) {
 		t.Fatalf("ParseStrict(50000+ segments) err = %v, want ErrSyntax", err)
@@ -709,32 +693,7 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		}
 	}
 
-	// 12. Constraints.Original() excludes tokens already consumed from an external Lexer.
-	extLex := NewLexer("prefix >= 1.0, < 2.0")
-	_ = extLex.NextToken() // consume "prefix"
-	extCS, err := NewParser(extLex, LooseOptions()).ParseConstraints()
-	if err != nil {
-		t.Fatalf("ParseConstraints after pre-consumed token failed: %v", err)
-	}
-	if extCS.Original() != " >= 1.0, < 2.0" {
-		t.Fatalf("extCS.Original() = %q, want %q", extCS.Original(), " >= 1.0, < 2.0")
-	}
-
-	// 13. Zero-value &Version{} in manual Constraint must never lose upper bounds or match arbitrarily.
-	zeroVer := &Version{}
-	probeVer := MustParse("9.9.9")
-	for _, op := range []Operator{
-		OpEqual, OpNotEqual, OpLessThan, OpLessThanOrEqual,
-		OpGreaterThan, OpGreaterThanOrEqual, OpPessimistic, OpTilde, OpCaret,
-		OpWildcard, OpNotWildcard,
-	} {
-		c := Constraint{Op: op, Version: zeroVer}
-		if c.Check(probeVer) || c.Check(MustParse("0.0.0")) {
-			t.Errorf("Constraint{Op:%s, Version:&Version{}}.Check should return false", op)
-		}
-	}
-
-	// 14. Trailing zero extra segments are normalized so Compare/CoreEqual/Check stay O(1) without quadratic rescans.
+	// 9. Trailing zero extra segments are normalized so Compare/CoreEqual/Check stay O(1) without quadratic rescans.
 	manyZeros := MustParse("1.2.3.4." + strings.Repeat("0.", 20000) + "0")
 	if len(manyZeros.extraSegs) != 0 {
 		t.Fatalf("expected extraSegs to trim trailing zeros, got len=%d", len(manyZeros.extraSegs))
@@ -775,53 +734,8 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Fatal("manyConstraints should match 1.2.3.4.0...0")
 	}
 
-	// 15. Huge numeric PrereleaseIdent preserves comparison order after JSON round-trip.
-	bigIdent := MustParse("1.0.0-18446744073709551616").PrereleaseIdents()[0]
-	smallIdent := MustParse("1.0.0-2").PrereleaseIdents()[0]
-	rawIdentJSON, err := json.Marshal(bigIdent)
-	if err != nil {
-		t.Fatalf("json.Marshal(PrereleaseIdent) failed: %v", err)
-	}
-	var roundTrippedIdent PrereleaseIdent
-	if err := json.Unmarshal(rawIdentJSON, &roundTrippedIdent); err != nil {
-		t.Fatalf("json.Unmarshal(PrereleaseIdent) failed: %v", err)
-	}
-	if roundTrippedIdent.Compare(smallIdent) <= 0 || smallIdent.Compare(roundTrippedIdent) >= 0 {
-		t.Fatalf("JSON round-tripped huge PrereleaseIdent reversed comparison: %d / %d",
-			roundTrippedIdent.Compare(smallIdent), smallIdent.Compare(roundTrippedIdent))
-	}
-	// Manually constructed numeric PrereleaseIdent with Num left at 0 also compares accurately.
-	manualBig := PrereleaseIdent{Raw: "42", IsNumeric: true}
-	if manualBig.Compare(smallIdent) <= 0 {
-		t.Fatal("manual PrereleaseIdent{Raw:\"42\", IsNumeric:true} should be > 2")
-	}
-
-	// 16. Manually constructed wildcard Constraints format round-trippable strings (stripping prerelease/metadata, handling zero Version).
-	wPre := Constraint{Op: OpWildcard, Version: MustParse("1.2-alpha.1+build.5")}
-	if wPre.String() != "1.2.*" {
-		t.Fatalf("manual OpWildcard with prerelease String() = %q, want %q", wPre.String(), "1.2.*")
-	}
-	if _, err := ParseConstraints(wPre.String()); err != nil {
-		t.Fatalf("ParseConstraints(%q) failed: %v", wPre.String(), err)
-	}
-	nwPre := Constraint{Op: OpNotWildcard, Version: MustParse("1.2-alpha.1+build.5")}
-	if nwPre.String() != "!= 1.2.*" {
-		t.Fatalf("manual OpNotWildcard with prerelease String() = %q, want %q", nwPre.String(), "!= 1.2.*")
-	}
-	if _, err := ParseConstraints(nwPre.String()); err != nil {
-		t.Fatalf("ParseConstraints(%q) failed: %v", nwPre.String(), err)
-	}
-	if got := (Constraint{Op: OpWildcard, Version: &Version{}}).String(); got != "" {
-		t.Fatalf("manual OpWildcard with zero Version String() = %q, want \"\"", got)
-	}
-	if got := (Constraint{Op: OpNotWildcard, Version: &Version{}}).String(); got != "!=" {
-		t.Fatalf("manual OpNotWildcard with zero Version String() = %q, want \"!=\"", got)
-	}
-	if got := (Constraint{Op: OpGreaterThan, Version: &Version{}}).String(); got != ">" {
-		t.Fatalf("manual OpGreaterThan with zero Version String() = %q, want \">\"", got)
-	}
-
-	// 17. Zero-value candidate &Version{} must never match any constraint (including *, = 0.0.0, < 1.0.0, != 1.0.0).
+	// 10. Zero-value candidate &Version{} must never match any constraint (including *, = 0.0.0, < 1.0.0, != 1.0.0).
+	zeroVer := &Version{}
 	for _, expr := range []string{"*", "= 0.0.0", "< 1.0.0", ">= 0.0.0", "!= 1.0.0"} {
 		cs := MustParseConstraints(expr)
 		if cs.Check(zeroVer) || cs.CheckWithOptions(zeroVer, incPre) {
@@ -833,142 +747,38 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		}
 	}
 
-	// 18. Manually constructed wildcard with a prerelease Version must not opt into prereleases by default.
-	if wPre.Check(MustParse("1.2.0-beta")) {
-		t.Fatal("manual OpWildcard with prerelease Version must reject 1.2.0-beta under default Check")
-	}
-	if !wPre.Check(MustParse("1.2.5")) || wPre.Check(MustParse("1.3.0")) {
-		t.Fatal("manual OpWildcard with prerelease Version failed on stable versions")
-	}
-	if !wPre.CheckWithOptions(MustParse("1.2.0-beta"), incPre) {
-		t.Fatal("manual OpWildcard should match 1.2.0-beta with IncludePrerelease")
-	}
-	if nwPre.Check(MustParse("1.2.0-beta")) {
-		t.Fatal("manual OpNotWildcard with prerelease Version must reject 1.2.0-beta under default Check")
-	}
-	if nwPre.Check(MustParse("1.2.5")) || !nwPre.Check(MustParse("1.3.0")) {
-		t.Fatal("manual OpNotWildcard with prerelease Version failed on stable versions")
-	}
-	if nwPre.CheckWithOptions(MustParse("1.2.0-beta"), incPre) || !nwPre.CheckWithOptions(MustParse("1.3.0-beta"), incPre) {
-		t.Fatal("manual OpNotWildcard failed with IncludePrerelease")
-	}
-
-	// 19. Long leading-zero numeric prerelease identifiers pre-trim at parse time (no repeated O(L) scan).
+	// 11. Long leading-zero and overflowing numeric prerelease identifiers compare in O(1) with 0 allocations.
 	longZeroPre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "0")
 	if !longZeroPre.Equal(MustParse("1.0.0-0")) || !longZeroPre.LessThan(MustParse("1.0.0-1")) {
 		t.Fatal("50,000-zero prerelease comparison failed")
 	}
-	if !longZeroPre.PrereleaseIdents()[0].hasExactNum() {
-		t.Fatal("expected parsed all-zero prerelease ident to use O(1) exact numeric fast path")
+	if n, ok := longZeroPre.PrereleaseIdents()[0].Uint64(); n != 0 || !ok {
+		t.Fatalf("all-zero prerelease Uint64() = (%d, %v), want (0, true)", n, ok)
 	}
+	longOnePre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "1")
 	longOverPre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "18446744073709551616")
 	if !longOverPre.Equal(MustParse("1.0.0-18446744073709551616")) || !longOverPre.GreaterThan(MustParse("1.0.0-2")) {
 		t.Fatal("50,000-leading-zero overflow prerelease comparison failed")
 	}
-	if got := longOverPre.PrereleaseIdents()[0].normalizedNumeric(); got != "18446744073709551616" {
-		t.Fatalf("expected pre-trimmed normalizedNumeric(), got %q", got)
+	if !longOnePre.LessThan(longOverPre) || !longOverPre.GreaterThan(longOnePre) {
+		t.Fatal("000...0001 vs overflow prerelease failed")
 	}
-	// Repeated constraint checks against long leading-zero prereleases stay O(1) per check.
+	if n, ok := longOverPre.PrereleaseIdents()[0].Uint64(); n != 0 || ok {
+		t.Fatalf("overflow prerelease Uint64() = (%d, %v), want (0, false)", n, ok)
+	}
 	manyPreConstraints := MustParseConstraints(strings.Repeat(">= 1.0.0-0, ", 500) + "< 1.0.0-z")
 	if !manyPreConstraints.Check(longZeroPre) || !manyPreConstraints.Check(longOverPre) {
 		t.Fatal("manyPreConstraints should match both longZeroPre and longOverPre")
-	}
-	// JSON round-trip of leading-zero overflow PrereleaseIdent remains accurate.
-	rawPadJSON, err := json.Marshal(longOverPre.PrereleaseIdents()[0])
-	if err != nil {
-		t.Fatalf("json.Marshal(longOverPre ident) failed: %v", err)
-	}
-	var rtPadIdent PrereleaseIdent
-	if err := json.Unmarshal(rawPadJSON, &rtPadIdent); err != nil {
-		t.Fatalf("json.Unmarshal(longOverPre ident) failed: %v", err)
-	}
-	if rtPadIdent.Compare(smallIdent) <= 0 {
-		t.Fatal("JSON round-tripped leading-zero overflow ident should remain > 2")
-	}
-
-	// 20. Reusing a PrereleaseIdent target across json.Unmarshal (and manual Raw edits) must not leak stale normNum/Num.
-	reused := MustParse("1.0.0-00").PrereleaseIdents()[0]
-	if err := json.Unmarshal([]byte(`{"Raw":"18446744073709551616","IsNumeric":true,"Num":0}`), &reused); err != nil {
-		t.Fatalf("reused UnmarshalJSON(overflow) failed: %v", err)
-	}
-	if reused.Compare(smallIdent) <= 0 || smallIdent.Compare(reused) >= 0 {
-		t.Fatal("reused PrereleaseIdent after unmarshaling overflow over \"00\" compared incorrectly")
-	}
-	reusedNum := MustParse("1.0.0-5").PrereleaseIdents()[0]
-	if err := json.Unmarshal([]byte(`{"Raw":"18446744073709551616","IsNumeric":true}`), &reusedNum); err != nil {
-		t.Fatalf("reused UnmarshalJSON(omitted Num) failed: %v", err)
-	}
-	if reusedNum.Num != 0 || reusedNum.Compare(smallIdent) <= 0 {
-		t.Fatal("reused PrereleaseIdent retained stale Num when omitted in JSON")
-	}
-	reusedPad := MustParse("1.0.0-0018446744073709551616").PrereleaseIdents()[0]
-	if err := json.Unmarshal([]byte(`{"Raw":"9999999999999999999999","IsNumeric":true,"Num":0}`), &reusedPad); err != nil {
-		t.Fatalf("reusedPad UnmarshalJSON failed: %v", err)
-	}
-	if reusedPad.Compare(bigIdent) <= 0 {
-		t.Fatal("reusedPad retained stale normNum from previous value")
-	}
-	if err := json.Unmarshal([]byte(`{"Raw":"alpha","IsNumeric":false,"Num":99}`), &reusedPad); err != nil || reusedPad.IsNumeric || reusedPad.Raw != "alpha" || reusedPad.Num != 0 {
-		t.Fatalf("reusedPad UnmarshalJSON(alpha) failed: %+v %v", reusedPad, err)
-	}
-	// Contradictory IsNumeric/Raw combinations in JSON must be rejected with ErrSyntax.
-	for _, badJSON := range []string{
-		`{"Raw":"","IsNumeric":true}`,
-		`{"Raw":"1a","IsNumeric":true,"Num":5}`,
-		`{"Raw":"123","IsNumeric":false}`,
-	} {
-		if err := json.Unmarshal([]byte(badJSON), &reusedPad); !errors.Is(err, ErrSyntax) {
-			t.Errorf("UnmarshalJSON(%s) err = %v, want ErrSyntax", badJSON, err)
-		}
-	}
-	if err := json.Unmarshal([]byte(`{"Num":"not-a-number"}`), &reusedPad); err == nil {
-		t.Fatal("expected error for invalid field type in PrereleaseIdent JSON")
-	}
-	// Manual Raw mutation without JSON invalidates both normNum and non-zero Num via normSrc check.
-	mutIdent := MustParse("1.0.0-00").PrereleaseIdents()[0]
-	mutIdent.Raw = "18446744073709551616"
-	if mutIdent.Compare(smallIdent) <= 0 {
-		t.Fatal("manual Raw mutation on \"00\" ident used stale normNum")
-	}
-	mutNonZero := MustParse("1.0.0-5").PrereleaseIdents()[0]
-	mutNonZero.Raw = "100"
-	ident20 := MustParse("1.0.0-20").PrereleaseIdents()[0]
-	if mutNonZero.Compare(ident20) <= 0 || ident20.Compare(mutNonZero) >= 0 {
-		t.Fatal("manual Raw mutation on \"5\" ident used stale non-zero Num")
-	}
-	mutNonZero.Raw = "18446744073709551616"
-	if mutNonZero.Compare(ident20) <= 0 {
-		t.Fatal("manual Raw mutation to overflow used stale non-zero Num")
-	}
-	// Manually constructed corrupt non-digit ident with IsNumeric:true falls back to non-numeric ordering.
-	corrupt := PrereleaseIdent{Raw: "1a", IsNumeric: true}
-	if smallIdent.Compare(corrupt) >= 0 || corrupt.Compare(smallIdent) <= 0 || corrupt.Compare(PrereleaseIdent{Raw: "2a"}) >= 0 {
-		t.Fatal("corrupt manual PrereleaseIdent{Raw:\"1a\", IsNumeric:true} broke weak ordering")
-	}
-
-	// 21. Non-zero leading-zero prerelease (000...0001) compared against overflowing & manual numeric idents stays O(1) and 0-alloc.
-	longOnePre := MustParse("1.0.0-" + strings.Repeat("0", 50000) + "1")
-	if !longOnePre.LessThan(longOverPre) || !longOverPre.GreaterThan(longOnePre) {
-		t.Fatal("000...0001 vs overflow prerelease failed")
 	}
 	manyOverConstraints := MustParseConstraints(strings.Repeat("< 1.0.0-18446744073709551616, ", 500) + ">= 1.0.0-0")
 	if !manyOverConstraints.Check(longOnePre) {
 		t.Fatal("manyOverConstraints should match 1.0.0-000...0001")
 	}
-	// Exact-vs-manual numeric string comparison branches (<, ==, >).
-	manual42 := PrereleaseIdent{Raw: "42", IsNumeric: true}
-	if MustParse("1.0.0-42").PrereleaseIdents()[0].Compare(manual42) != 0 ||
-		MustParse("1.0.0-50").PrereleaseIdents()[0].Compare(manual42) <= 0 ||
-		MustParse("1.0.0-10").PrereleaseIdents()[0].Compare(manual42) >= 0 {
-		t.Fatal("exact-vs-manual PrereleaseIdent comparisons failed")
-	}
-
-	// 22. Zero heap allocations when comparing normal numeric prereleases against huge overflowing prereleases.
 	huge50k := MustParse("1.0.0-" + strings.Repeat("9", 50000))
 	vNormal1 := MustParse("1.0.0-1")
 	cHuge := MustParseConstraints("< 1.0.0-" + strings.Repeat("9", 50000))
 	if allocs := testing.AllocsPerRun(100, func() {
-		if vNormal1.Compare(huge50k) >= 0 {
+		if vNormal1.Compare(huge50k) >= 0 || huge50k.Compare(vNormal1) <= 0 {
 			t.Fatal("expected 1.0.0-1 < huge50k")
 		}
 		if !cHuge.Check(vNormal1) {
@@ -978,103 +788,14 @@ func TestEdgeCasesReviewRegressions(t *testing.T) {
 		t.Fatalf("huge prerelease Compare/Check allocated %.1f allocs/op, want 0", allocs)
 	}
 
-	// 23. Mutating exported Num does not corrupt Compare (Raw remains canonical source of truth).
-	mutatedNum := MustParse("1.0.0-5").PrereleaseIdents()[0]
-	mutatedNum.Num = 100
-	if mutatedNum.Compare(ident20) >= 0 || ident20.Compare(mutatedNum) <= 0 {
-		t.Fatal("mutating PrereleaseIdent.Num corrupted comparison against 20")
-	}
-	if mutatedNum.Compare(PrereleaseIdent{Raw: "5", IsNumeric: true}) != 0 {
-		t.Fatal("mutating PrereleaseIdent.Num broke equality against manual \"5\"")
-	}
-
-	// 24. Empty PrereleaseIdent{Raw:"", IsNumeric:true} preserves strict weak ordering and transitivity.
-	zeroParsed := MustParse("1.0.0-0").PrereleaseIdents()[0]
-	zeroManual := PrereleaseIdent{Raw: "0", IsNumeric: true}
-	emptyNumeric := PrereleaseIdent{Raw: "", IsNumeric: true}
-	emptyNonNumeric := PrereleaseIdent{Raw: "", IsNumeric: false}
-	alphaIdent := PrereleaseIdent{Raw: "a", IsNumeric: false}
-	if zeroParsed.Compare(zeroManual) != 0 {
-		t.Fatal("zeroParsed should equal zeroManual")
-	}
-	if zeroParsed.Compare(emptyNumeric) >= 0 || emptyNumeric.Compare(zeroParsed) <= 0 {
-		t.Fatal("numeric 0 must be strictly less than empty Raw ident")
-	}
-	if zeroManual.Compare(emptyNumeric) >= 0 || emptyNumeric.Compare(zeroManual) <= 0 {
-		t.Fatal("manual numeric 0 must be strictly less than empty Raw ident (transitivity)")
-	}
-	if emptyNumeric.Compare(emptyNonNumeric) != 0 || emptyNumeric.Compare(alphaIdent) >= 0 {
-		t.Fatal("empty Raw ident should compare identically to empty non-numeric string")
-	}
-
-	// 25. Resetting Lexer and reusing an attached Parser resyncs lookahead cleanly without panicking.
-	resetLex := NewLexer("v1.2.3-rc.1")
-	resetParser := NewParser(resetLex, LooseOptions())
-	resetLex.Reset()
-	if v, err := resetParser.ParseVersion(); err != nil || v.String() != "1.2.3-rc.1" {
-		t.Fatalf("ParseVersion after immediate Lexer.Reset() = (%v, %v)", v, err)
-	}
-	resetLex.Reset()
-	if v, err := resetParser.ParseVersion(); err != nil || v.String() != "1.2.3-rc.1" {
-		t.Fatalf("ParseVersion after post-EOF Lexer.Reset() = (%v, %v)", v, err)
-	}
-	resetCLex := NewLexer("  >= 1.0, < 2.0")
-	resetCParser := NewParser(resetCLex, LooseOptions())
-	resetCLex.Reset()
-	if cs, err := resetCParser.ParseConstraints(); err != nil || !cs.Check(MustParse("1.5.0")) || cs.Original() != "  >= 1.0, < 2.0" {
-		t.Fatalf("ParseConstraints after immediate Lexer.Reset() failed: (%v, %v)", cs, err)
-	}
-	resetCLex.Reset()
-	if cs, err := resetCParser.ParseConstraints(); err != nil || !cs.Check(MustParse("1.5.0")) {
-		t.Fatalf("ParseConstraints after post-EOF Lexer.Reset() failed: (%v, %v)", cs, err)
-	}
-
-	// 26. Non-numeric PrereleaseIdent.UnmarshalJSON validates SemVer [0-9A-Za-z-]+ syntax.
-	for _, badNonNumJSON := range []string{
-		`{"Raw":"","IsNumeric":false}`,
-		`{"Raw":"a.b","IsNumeric":false}`,
-		`{"Raw":"a_b","IsNumeric":false}`,
-		`{"Raw":"a b","IsNumeric":false}`,
-		`{"Raw":"foo☃︎","IsNumeric":false}`,
-	} {
-		var tmp PrereleaseIdent
-		if err := json.Unmarshal([]byte(badNonNumJSON), &tmp); !errors.Is(err, ErrSyntax) {
-			t.Errorf("UnmarshalJSON(%s) err = %v, want ErrSyntax", badNonNumJSON, err)
-		}
-	}
-	var validNonNum PrereleaseIdent
-	if err := json.Unmarshal([]byte(`{"Raw":"alpha-1","IsNumeric":false}`), &validNonNum); err != nil || validNonNum.Raw != "alpha-1" || validNonNum.IsNumeric {
-		t.Fatalf("UnmarshalJSON(alpha-1) = (%+v, %v)", validNonNum, err)
-	}
-
-	// 27. Manual mutations of Raw or IsNumeric keep Compare strictly consistent with Raw.
-	mutAlphaToNum := MustParse("1.0.0-alpha").PrereleaseIdents()[0]
-	mutAlphaToNum.Raw = "10"
-	if mutAlphaToNum.Compare(smallIdent) <= 0 || mutAlphaToNum.Compare(PrereleaseIdent{Raw: "10", IsNumeric: true}) != 0 {
-		t.Fatal("mutating alphanumeric Raw to \"10\" failed numeric comparison")
-	}
-	mutAlphaFlipFlag := MustParse("1.0.0-alpha").PrereleaseIdents()[0]
-	mutAlphaFlipFlag.IsNumeric = true
-	if mutAlphaFlipFlag.Compare(smallIdent) <= 0 || mutAlphaFlipFlag.Compare(PrereleaseIdent{Raw: "beta"}) >= 0 {
-		t.Fatal("mutating IsNumeric=true on \"alpha\" broke non-numeric ordering")
-	}
-	mutNumToAlpha := MustParse("1.0.0-5").PrereleaseIdents()[0]
-	mutNumToAlpha.Raw = "alpha"
-	if mutNumToAlpha.Compare(ident20) <= 0 || mutNumToAlpha.Compare(PrereleaseIdent{Raw: "beta"}) >= 0 {
-		t.Fatal("mutating numeric Raw to \"alpha\" broke non-numeric ordering")
-	}
-	if (PrereleaseIdent{Raw: "10"}).Compare(PrereleaseIdent{Raw: "2"}) <= 0 {
-		t.Fatal("manual all-digit idents without IsNumeric=true should still compare numerically")
-	}
-
-	// 28. Illegal character immediately after '-' in hyphen range returns ErrLexical.
+	// 12. Illegal character immediately after '-' in hyphen range returns ErrLexical.
 	for _, expr := range []string{"1.0.0 -@", "1.0.0 -中文"} {
 		if _, err := ParseConstraints(expr); !errors.Is(err, ErrLexical) {
 			t.Errorf("ParseConstraints(%q) err = %v, want ErrLexical", expr, err)
 		}
 	}
 
-	// 29. Segment count cap prevents int32 segLen overflow.
+	// 13. Segment count cap prevents int32 segLen overflow.
 	origMaxSegs := maxVersionSegments
 	maxVersionSegments = 5
 	defer func() { maxVersionSegments = origMaxSegs }()

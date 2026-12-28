@@ -8,6 +8,12 @@ import (
 )
 
 func TestParseLoose(t *testing.T) {
+	type wantIdent struct {
+		raw       string
+		isNumeric bool
+		num       uint64
+		numValid  bool
+	}
 	tests := []struct {
 		input      string
 		wantStr    string
@@ -15,7 +21,7 @@ func TestParseLoose(t *testing.T) {
 		wantVPref  bool
 		wantPre    string
 		wantMeta   string
-		wantPreIDs []PrereleaseIdent
+		wantPreIDs []wantIdent
 	}{
 		{
 			input:    "1",
@@ -59,9 +65,9 @@ func TestParseLoose(t *testing.T) {
 			wantStr:  "1.2.3-alpha.1",
 			wantSegs: []uint64{1, 2, 3},
 			wantPre:  "alpha.1",
-			wantPreIDs: []PrereleaseIdent{
-				{Raw: "alpha", IsNumeric: false},
-				{Raw: "1", IsNumeric: true, Num: 1},
+			wantPreIDs: []wantIdent{
+				{raw: "alpha", isNumeric: false},
+				{raw: "1", isNumeric: true, num: 1, numValid: true},
 			},
 		},
 		{
@@ -69,9 +75,9 @@ func TestParseLoose(t *testing.T) {
 			wantStr:  "1.0.0-x-y-z.--",
 			wantSegs: []uint64{1, 0, 0},
 			wantPre:  "x-y-z.--",
-			wantPreIDs: []PrereleaseIdent{
-				{Raw: "x-y-z", IsNumeric: false},
-				{Raw: "--", IsNumeric: false},
+			wantPreIDs: []wantIdent{
+				{raw: "x-y-z", isNumeric: false},
+				{raw: "--", isNumeric: false},
 			},
 		},
 		{
@@ -79,10 +85,10 @@ func TestParseLoose(t *testing.T) {
 			wantStr:  "1.0.0-01a.1-2.01",
 			wantSegs: []uint64{1, 0, 0},
 			wantPre:  "01a.1-2.01",
-			wantPreIDs: []PrereleaseIdent{
-				{Raw: "01a", IsNumeric: false},
-				{Raw: "1-2", IsNumeric: false},
-				{Raw: "01", IsNumeric: true, Num: 1},
+			wantPreIDs: []wantIdent{
+				{raw: "01a", isNumeric: false},
+				{raw: "1-2", isNumeric: false},
+				{raw: "01", isNumeric: true, num: 1, numValid: true},
 			},
 		},
 		{
@@ -90,8 +96,8 @@ func TestParseLoose(t *testing.T) {
 			wantStr:  "1.0.0--",
 			wantSegs: []uint64{1, 0, 0},
 			wantPre:  "-",
-			wantPreIDs: []PrereleaseIdent{
-				{Raw: "-", IsNumeric: false},
+			wantPreIDs: []wantIdent{
+				{raw: "-", isNumeric: false},
 			},
 		},
 		{
@@ -113,8 +119,8 @@ func TestParseLoose(t *testing.T) {
 			wantStr:  "1.0.0-99999999999999999999999999999",
 			wantSegs: []uint64{1, 0, 0},
 			wantPre:  "99999999999999999999999999999",
-			wantPreIDs: []PrereleaseIdent{
-				{Raw: "99999999999999999999999999999", IsNumeric: true},
+			wantPreIDs: []wantIdent{
+				{raw: "99999999999999999999999999999", isNumeric: true, num: 0, numValid: false},
 			},
 		},
 	}
@@ -155,12 +161,14 @@ func TestParseLoose(t *testing.T) {
 					t.Errorf("PrereleaseIdents() len = %d, want %d", len(gotIDs), len(tc.wantPreIDs))
 				} else {
 					for i := range gotIDs {
-						if gotIDs[i].Raw != tc.wantPreIDs[i].Raw ||
-							gotIDs[i].IsNumeric != tc.wantPreIDs[i].IsNumeric ||
-							gotIDs[i].Num != tc.wantPreIDs[i].Num {
-							t.Errorf("PrereleaseIdents()[%d] = {%q,%v,%d}, want {%q,%v,%d}",
-								i, gotIDs[i].Raw, gotIDs[i].IsNumeric, gotIDs[i].Num,
-								tc.wantPreIDs[i].Raw, tc.wantPreIDs[i].IsNumeric, tc.wantPreIDs[i].Num)
+						gotNum, gotOK := gotIDs[i].Uint64()
+						if gotIDs[i].Raw() != tc.wantPreIDs[i].raw ||
+							gotIDs[i].IsNumeric() != tc.wantPreIDs[i].isNumeric ||
+							gotNum != tc.wantPreIDs[i].num ||
+							gotOK != tc.wantPreIDs[i].numValid {
+							t.Errorf("PrereleaseIdents()[%d] = {%q,%v,%d,%v}, want {%q,%v,%d,%v}",
+								i, gotIDs[i].Raw(), gotIDs[i].IsNumeric(), gotNum, gotOK,
+								tc.wantPreIDs[i].raw, tc.wantPreIDs[i].isNumeric, tc.wantPreIDs[i].num, tc.wantPreIDs[i].numValid)
 						}
 					}
 				}
@@ -318,19 +326,15 @@ func TestVersionAccessorsAndTextMarshaling(t *testing.T) {
 	if got := v5.PrereleaseIdents()[0].String(); got != "alpha" {
 		t.Errorf("PrereleaseIdent.String() = %q, want %q", got, "alpha")
 	}
+	if rawPre, err := json.Marshal(v5.PrereleaseIdents()); err != nil || string(rawPre) != `["alpha","1"]` {
+		t.Errorf("json.Marshal(PrereleaseIdents()) = (%s, %v), want [\"alpha\",\"1\"]", string(rawPre), err)
+	}
 	var u5 Version
 	if err := u5.UnmarshalText([]byte("1.2.3.4.5")); err != nil || u5.String() != "1.2.3.4.5" {
 		t.Errorf("UnmarshalText 5 segments failed: %v %q", err, u5.String())
 	}
 	if err := u5.UnmarshalText([]byte("invalid")); err == nil {
 		t.Error("UnmarshalText invalid should return error")
-	}
-
-	// Explicit NewParser construction.
-	p := NewParser(NewLexer("v1.2.3"), LooseOptions())
-	pv, err := p.ParseVersion()
-	if err != nil || pv.String() != "1.2.3" {
-		t.Fatalf("NewParser.ParseVersion() = %v, %v", pv, err)
 	}
 }
 

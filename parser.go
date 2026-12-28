@@ -38,55 +38,22 @@ func StrictOptions() ParseOptions {
 	}
 }
 
-// Parser parses version strings and version constraint expressions from a Lexer token stream.
-type Parser struct {
-	lexer      *Lexer
-	lexerEpoch uint64
-	local      Lexer
-	input      string
-	opts       ParseOptions
-	cur        Token
-	peek       Token
+// parser parses version strings and version constraint expressions from an embedded lexer.
+type parser struct {
+	lex   lexer
+	input string
+	opts  ParseOptions
+	cur   token
+	peek  token
 }
 
-// NewParser constructs a Parser backed by the given Lexer and ParseOptions.
-// If lexer is nil, an empty Lexer is used.
-func NewParser(lexer *Lexer, opts ParseOptions) *Parser {
-	if lexer == nil {
-		lexer = NewLexer("")
-	}
-	p := &Parser{
-		lexer:      lexer,
-		lexerEpoch: lexer.epoch,
-		input:      lexer.Input(),
-		opts:       opts,
-	}
-	// Prime the 2-token lookahead window.
-	p.advance()
-	p.advance()
-	return p
-}
-
-// syncLexer resynchronizes the lookahead window if the backing Lexer was reset externally.
-func (p *Parser) syncLexer() {
-	if p.lexer != nil && p.lexerEpoch != p.lexer.epoch {
-		p.lexerEpoch = p.lexer.epoch
-		p.cur = p.lexer.NextToken()
-		p.peek = p.lexer.NextToken()
-	}
-}
-
-func (p *Parser) advance() {
+func (p *parser) advance() {
 	p.cur = p.peek
-	if p.lexer != nil {
-		p.peek = p.lexer.NextToken()
-	} else {
-		p.peek = p.local.NextToken()
-	}
+	p.peek = p.lex.nextToken()
 }
 
-func (p *Parser) skipSpaces() {
-	for p.cur.Type == TokenSpace {
+func (p *parser) skipSpaces() {
+	for p.cur.typ == tokSpace {
 		p.advance()
 	}
 }
@@ -104,10 +71,10 @@ func ParseStrict(s string) (*Version, error) {
 
 // ParseWithOptions parses a version string with the specified ParseOptions.
 func ParseWithOptions(s string, opts ParseOptions) (*Version, error) {
-	p := Parser{local: Lexer{input: s}, input: s, opts: opts}
+	p := parser{lex: lexer{input: s}, input: s, opts: opts}
 	p.advance()
 	p.advance()
-	return p.ParseVersion()
+	return p.parseVersion()
 }
 
 // MustParse parses a version string using Parse and panics on error.
@@ -128,18 +95,17 @@ func MustParseStrict(s string) *Version {
 	return v
 }
 
-// ParseVersion parses a single standalone version from the parser's token stream.
+// parseVersion parses a single standalone version from the parser's token stream.
 // The entire stream must be consumed; any leading/trailing whitespace or extra tokens fail.
-func (p *Parser) ParseVersion() (*Version, error) {
-	p.syncLexer()
-	if p.input == "" || p.cur.Type == TokenEOF {
-		return nil, newParseError(p.input, p.cur.Pos, 0, ErrEmptyInput, "empty version string")
+func (p *parser) parseVersion() (*Version, error) {
+	if p.cur.typ == tokEOF {
+		return nil, newParseError(p.input, p.cur.pos, 0, ErrEmptyInput, "empty version string")
 	}
-	if p.cur.Type == TokenSpace {
-		if p.peek.Type == TokenEOF {
-			return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrEmptyInput, "empty version string")
+	if p.cur.typ == tokSpace {
+		if p.peek.typ == tokEOF {
+			return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrEmptyInput, "empty version string")
 		}
-		return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected leading whitespace")
+		return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected leading whitespace")
 	}
 
 	v, _, err := p.parseVersionInStream(false)
@@ -147,14 +113,14 @@ func (p *Parser) ParseVersion() (*Version, error) {
 		return nil, err
 	}
 
-	if p.cur.Type != TokenEOF {
-		if p.cur.Type == TokenIllegal {
-			return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+	if p.cur.typ != tokEOF {
+		if p.cur.typ == tokIllegal {
+			return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 		}
-		if p.cur.Type == TokenSpace {
-			return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected whitespace inside or after version")
+		if p.cur.typ == tokSpace {
+			return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected whitespace inside or after version")
 		}
-		return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected trailing token %q", p.cur.Literal)
+		return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected trailing token %q", p.cur.literal)
 	}
 
 	return v, nil
@@ -164,13 +130,13 @@ func (p *Parser) ParseVersion() (*Version, error) {
 // When allowWildcard is true, wildcard forms ("*", "x", "X", "1.*", "1.2.x") are also accepted.
 // For bare wildcard ("*" / "x" / "X"), it returns (nil, true, nil).
 // For prefix wildcard ("1.2.*"), it returns a *Version with segments [1, 2] and wildcard=true.
-func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error) {
-	startPos := p.cur.Pos
+func (p *parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error) {
+	startPos := p.cur.pos
 	endPos := startPos
 
 	// Bare wildcard: "*", "x", "X", "*.*.*", "x.x.x"
 	if allowWildcard && isWildcardToken(p.cur) {
-		endPos = p.cur.End()
+		endPos = p.cur.end()
 		p.advance()
 		tailEnd, err := p.consumeTrailingWildcards(1)
 		if err != nil {
@@ -183,24 +149,24 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	}
 
 	vPrefix := false
-	if p.cur.Type == TokenIdent && (p.cur.Literal == "v" || p.cur.Literal == "V") {
+	if p.cur.typ == tokIdent && (p.cur.literal == "v" || p.cur.literal == "V") {
 		if !p.opts.AllowVPrefix {
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "version prefix %q is not allowed", p.cur.Literal)
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "version prefix %q is not allowed", p.cur.literal)
 		}
-		prefixLit := p.cur.Literal
-		prefixPos := p.cur.Pos
+		prefixLit := p.cur.literal
+		prefixPos := p.cur.pos
 		p.advance()
-		if p.cur.Type == TokenSpace {
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected whitespace after %q prefix", prefixLit)
+		if p.cur.typ == tokSpace {
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected whitespace after %q prefix", prefixLit)
 		}
-		if p.cur.Type != TokenNumber {
-			if p.cur.Type == TokenEOF {
+		if p.cur.typ != tokNumber {
+			if p.cur.typ == tokEOF {
 				return nil, false, newParseError(p.input, prefixPos, len(prefixLit), ErrSyntax, "expected version number after %q prefix", prefixLit)
 			}
-			if p.cur.Type == TokenIllegal {
-				return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q after %q prefix", p.cur.Literal, prefixLit)
+			if p.cur.typ == tokIllegal {
+				return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q after %q prefix", p.cur.literal, prefixLit)
 			}
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "expected version number after %q prefix, got %q", prefixLit, p.cur.Literal)
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "expected version number after %q prefix, got %q", prefixLit, p.cur.literal)
 		}
 		vPrefix = true
 	}
@@ -212,12 +178,12 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	}
 	v := &Version{vPrefix: vPrefix, segLen: 1}
 	v.segBuf[0] = seg
-	endPos = p.cur.End()
+	endPos = p.cur.end()
 	p.advance()
 
 	isWildcard := false
-	for p.cur.Type == TokenDot {
-		dotPos := p.cur.Pos
+	for p.cur.typ == tokDot {
+		dotPos := p.cur.pos
 		if !p.opts.AllowArbitrarySegments && v.segLen >= 3 {
 			return nil, false, newParseError(p.input, dotPos, 1, ErrSyntax, "strict SemVer allows at most 3 core segments")
 		}
@@ -225,7 +191,7 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 
 		if allowWildcard && isWildcardToken(p.cur) {
 			isWildcard = true
-			endPos = p.cur.End()
+			endPos = p.cur.end()
 			p.advance()
 			tailEnd, err := p.consumeTrailingWildcards(int(v.segLen) + 1)
 			if err != nil {
@@ -237,14 +203,14 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 			break
 		}
 
-		if p.cur.Type == TokenDot {
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "empty version segment")
+		if p.cur.typ == tokDot {
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "empty version segment")
 		}
-		if p.cur.Type == TokenEOF {
+		if p.cur.typ == tokEOF {
 			return nil, false, newParseError(p.input, dotPos, 1, ErrSyntax, "trailing dot with missing version segment")
 		}
-		if p.cur.Type == TokenSpace {
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected whitespace after '.'")
+		if p.cur.typ == tokSpace {
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected whitespace after '.'")
 		}
 
 		seg, err = p.parseCoreSegment()
@@ -252,7 +218,7 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 			return nil, false, err
 		}
 		if v.segLen >= maxVersionSegments {
-			return nil, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrOverflow, "version segment count exceeds maximum (%d)", maxVersionSegments)
+			return nil, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrOverflow, "version segment count exceeds maximum (%d)", maxVersionSegments)
 		}
 		if v.segLen < 4 {
 			v.segBuf[v.segLen] = seg
@@ -273,7 +239,7 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 			v.extraSegs[need-1] = seg
 		}
 		v.segLen++
-		endPos = p.cur.End()
+		endPos = p.cur.end()
 		p.advance()
 	}
 
@@ -281,7 +247,7 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 		return nil, false, newParseError(p.input, startPos, endPos-startPos, ErrSyntax, "strict SemVer requires exactly 3 numeric segments, got %d", v.segLen)
 	}
 
-	if !isWildcard && p.cur.Type == TokenHyphen {
+	if !isWildcard && p.cur.typ == tokHyphen {
 		p.advance()
 		var preEnd int
 		v.prerelease, v.prereleaseRaw, preEnd, err = p.parsePrerelease()
@@ -291,7 +257,7 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 		endPos = preEnd
 	}
 
-	if !isWildcard && p.cur.Type == TokenPlus {
+	if !isWildcard && p.cur.typ == tokPlus {
 		p.advance()
 		var metaEnd int
 		v.metadata, v.metadataRaw, metaEnd, err = p.parseMetadata()
@@ -305,25 +271,25 @@ func (p *Parser) parseVersionInStream(allowWildcard bool) (*Version, bool, error
 	return v, isWildcard, nil
 }
 
-func (p *Parser) consumeTrailingWildcards(currentSegs int) (int, error) {
+func (p *parser) consumeTrailingWildcards(currentSegs int) (int, error) {
 	endPos := 0
 	totalSegs := currentSegs
-	for p.cur.Type == TokenDot {
-		dotPos := p.cur.Pos
+	for p.cur.typ == tokDot {
+		dotPos := p.cur.pos
 		if !p.opts.AllowArbitrarySegments && totalSegs >= 3 {
 			return 0, newParseError(p.input, dotPos, 1, ErrSyntax, "strict SemVer allows at most 3 segments in a wildcard")
 		}
 		p.advance()
 		if !isWildcardToken(p.cur) {
-			if p.cur.Type == TokenEOF {
+			if p.cur.typ == tokEOF {
 				return 0, newParseError(p.input, dotPos, 1, ErrSyntax, "trailing dot after wildcard")
 			}
-			if p.cur.Type == TokenIllegal {
-				return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+			if p.cur.typ == tokIllegal {
+				return 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 			}
-			return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "wildcard must be followed only by wildcard segments, got %q", p.cur.Literal)
+			return 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "wildcard must be followed only by wildcard segments, got %q", p.cur.literal)
 		}
-		endPos = p.cur.End()
+		endPos = p.cur.end()
 		totalSegs++
 		p.advance()
 	}
@@ -333,43 +299,43 @@ func (p *Parser) consumeTrailingWildcards(currentSegs int) (int, error) {
 	return endPos, nil
 }
 
-func (p *Parser) validateAfterWildcard() error {
-	switch p.cur.Type {
-	case TokenHyphen, TokenPlus:
-		return newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "prerelease or build metadata cannot follow a wildcard")
-	case TokenNumber, TokenIdent, TokenWildcard:
-		return newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected token %q after wildcard", p.cur.Literal)
-	case TokenIllegal:
-		return newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+func (p *parser) validateAfterWildcard() error {
+	switch p.cur.typ {
+	case tokHyphen, tokPlus:
+		return newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "prerelease or build metadata cannot follow a wildcard")
+	case tokNumber, tokIdent, tokWildcard:
+		return newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected token %q after wildcard", p.cur.literal)
+	case tokIllegal:
+		return newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 	default:
 		return nil
 	}
 }
 
-func isWildcardToken(tok Token) bool {
-	if tok.Type == TokenWildcard {
+func isWildcardToken(tok token) bool {
+	if tok.typ == tokWildcard {
 		return true
 	}
-	return tok.Type == TokenIdent && (tok.Literal == "x" || tok.Literal == "X")
+	return tok.typ == tokIdent && (tok.literal == "x" || tok.literal == "X")
 }
 
-func (p *Parser) parseCoreSegment() (uint64, error) {
-	if p.cur.Type == TokenIllegal {
-		return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+func (p *parser) parseCoreSegment() (uint64, error) {
+	if p.cur.typ == tokIllegal {
+		return 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 	}
-	if p.cur.Type == TokenEOF {
-		return 0, newParseError(p.input, p.cur.Pos, 0, ErrSyntax, "expected numeric version segment, got end of input")
+	if p.cur.typ == tokEOF {
+		return 0, newParseError(p.input, p.cur.pos, 0, ErrSyntax, "expected numeric version segment, got end of input")
 	}
-	if p.cur.Type != TokenNumber {
-		return 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "expected numeric version segment, got %q", p.cur.Literal)
+	if p.cur.typ != tokNumber {
+		return 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "expected numeric version segment, got %q", p.cur.literal)
 	}
-	lit := p.cur.Literal
+	lit := p.cur.literal
 	if !p.opts.AllowLeadingZeros && len(lit) > 1 && lit[0] == '0' {
-		return 0, newParseError(p.input, p.cur.Pos, len(lit), ErrSyntax, "leading zero in numeric segment %q is not allowed", lit)
+		return 0, newParseError(p.input, p.cur.pos, len(lit), ErrSyntax, "leading zero in numeric segment %q is not allowed", lit)
 	}
 	val, ok := parseUintFast(trimLeadingZeros(lit))
 	if !ok {
-		return 0, newParseError(p.input, p.cur.Pos, len(lit), ErrOverflow, "numeric segment %q overflows uint64", lit)
+		return 0, newParseError(p.input, p.cur.pos, len(lit), ErrOverflow, "numeric segment %q overflows uint64", lit)
 	}
 	return val, nil
 }
@@ -387,37 +353,37 @@ func parseUintFast(s string) (uint64, bool) {
 	return n, true
 }
 
-func isIdentPart(t TokenType) bool {
-	return t == TokenNumber || t == TokenIdent || t == TokenHyphen
+func isIdentPart(t tokenType) bool {
+	return t == tokNumber || t == tokIdent || t == tokHyphen
 }
 
-func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
-	preStart := p.cur.Pos
+func (p *parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
+	preStart := p.cur.pos
 	idents := make([]PrereleaseIdent, 0, 2)
 	lastEnd := preStart
 
 	for {
-		if !isIdentPart(p.cur.Type) {
-			if p.cur.Type == TokenIllegal {
-				return nil, "", 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q in prerelease", p.cur.Literal)
+		if !isIdentPart(p.cur.typ) {
+			if p.cur.typ == tokIllegal {
+				return nil, "", 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q in prerelease", p.cur.literal)
 			}
-			return nil, "", 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "empty prerelease identifier")
+			return nil, "", 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "empty prerelease identifier")
 		}
 
-		idStart := p.cur.Pos
-		firstType := p.cur.Type
+		idStart := p.cur.pos
+		firstType := p.cur.typ
 		tokenCount := 0
 		idEnd := idStart
 
-		for isIdentPart(p.cur.Type) {
-			idEnd = p.cur.End()
+		for isIdentPart(p.cur.typ) {
+			idEnd = p.cur.end()
 			tokenCount++
 			p.advance()
 		}
 
 		raw := p.input[idStart:idEnd]
 		var ident PrereleaseIdent
-		if tokenCount == 1 && firstType == TokenNumber {
+		if tokenCount == 1 && firstType == tokNumber {
 			if !p.opts.AllowLeadingZeros && len(raw) > 1 && raw[0] == '0' {
 				return nil, "", 0, newParseError(p.input, idStart, len(raw), ErrSyntax, "leading zero in numeric prerelease identifier %q is not allowed", raw)
 			}
@@ -429,7 +395,7 @@ func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
 		idents = append(idents, ident)
 		lastEnd = idEnd
 
-		if p.cur.Type == TokenDot {
+		if p.cur.typ == tokDot {
 			p.advance()
 			continue
 		}
@@ -439,30 +405,30 @@ func (p *Parser) parsePrerelease() ([]PrereleaseIdent, string, int, error) {
 	return idents, p.input[preStart:lastEnd], lastEnd, nil
 }
 
-func (p *Parser) parseMetadata() ([]string, string, int, error) {
-	metaStart := p.cur.Pos
+func (p *parser) parseMetadata() ([]string, string, int, error) {
+	metaStart := p.cur.pos
 	idents := make([]string, 0, 4)
 	lastEnd := metaStart
 
 	for {
-		if !isIdentPart(p.cur.Type) {
-			if p.cur.Type == TokenIllegal {
-				return nil, "", 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q in build metadata", p.cur.Literal)
+		if !isIdentPart(p.cur.typ) {
+			if p.cur.typ == tokIllegal {
+				return nil, "", 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q in build metadata", p.cur.literal)
 			}
-			return nil, "", 0, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "empty build metadata identifier")
+			return nil, "", 0, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "empty build metadata identifier")
 		}
 
-		idStart := p.cur.Pos
+		idStart := p.cur.pos
 		idEnd := idStart
-		for isIdentPart(p.cur.Type) {
-			idEnd = p.cur.End()
+		for isIdentPart(p.cur.typ) {
+			idEnd = p.cur.end()
 			p.advance()
 		}
 
 		idents = append(idents, p.input[idStart:idEnd])
 		lastEnd = idEnd
 
-		if p.cur.Type == TokenDot {
+		if p.cur.typ == tokDot {
 			p.advance()
 			continue
 		}

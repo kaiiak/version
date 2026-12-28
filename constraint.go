@@ -10,20 +10,22 @@ import (
 type Operator int
 
 const (
-	OpEqual              Operator = iota // =, ==, or implicit
-	OpNotEqual                           // !=
-	OpLessThan                           // <
-	OpLessThanOrEqual                    // <=
-	OpGreaterThan                        // >
-	OpGreaterThanOrEqual                 // >=
-	OpPessimistic                        // ~>
-	OpTilde                              // ~
-	OpCaret                              // ^
-	OpWildcard                           // *, 1.*, 1.2.x (also = 1.2.*)
-	OpNotWildcard                        // != *, != 1.*, != 1.2.x
+	opInvalid            Operator = iota
+	OpEqual                       // =, ==, or implicit
+	OpNotEqual                    // !=
+	OpLessThan                    // <
+	OpLessThanOrEqual             // <=
+	OpGreaterThan                 // >
+	OpGreaterThanOrEqual          // >=
+	OpPessimistic                 // ~>
+	OpTilde                       // ~
+	OpCaret                       // ^
+	OpWildcard                    // *, 1.*, 1.2.x (also = 1.2.*)
+	OpNotWildcard                 // != *, != 1.*, != 1.2.x
 )
 
 var operatorNames = [...]string{
+	opInvalid:            "",
 	OpEqual:              "=",
 	OpNotEqual:           "!=",
 	OpLessThan:           "<",
@@ -39,14 +41,10 @@ var operatorNames = [...]string{
 
 // String returns the canonical textual representation of the operator.
 func (op Operator) String() string {
-	if int(op) >= 0 && int(op) < len(operatorNames) {
+	if op > opInvalid && int(op) < len(operatorNames) {
 		return operatorNames[op]
 	}
 	return fmt.Sprintf("Operator(%d)", int(op))
-}
-
-func isRangeOp(op Operator) bool {
-	return op == OpPessimistic || op == OpTilde || op == OpCaret || op == OpWildcard || op == OpNotWildcard
 }
 
 // CheckOptions configures how version constraints are evaluated against candidate versions.
@@ -58,43 +56,63 @@ type CheckOptions struct {
 	IncludePrerelease bool
 }
 
-// Constraint represents a single atomic version constraint (for example ">= 1.2.0" or "~> 1.2").
+// Constraint represents a single immutable atomic version constraint
+// (for example ">= 1.2.0" or "~> 1.2") produced by parsing a constraint expression.
 type Constraint struct {
-	Op       Operator
-	Version  *Version // target version (nil for bare wildcard "*" / "x")
-	Original string   // original text slice for this atomic constraint
-	Pos      int      // 0-based start byte offset in the input string
+	op       Operator
+	version  *Version // target version (nil for bare wildcard "*" / "x")
+	original string   // original text slice for this atomic constraint
+	pos      int      // 0-based start byte offset in the input string
 
 	upperBuf   [4]uint64
 	upperExtra []uint64
 	hasUpper   bool
 }
 
+// Op returns the comparison or range operator of this constraint.
+func (c Constraint) Op() Operator {
+	return c.op
+}
+
+// Version returns an independent copy of the constraint's target version,
+// or nil for bare wildcard constraints ("*" / "x") and zero-value Constraints.
+func (c Constraint) Version() *Version {
+	return c.version.clone()
+}
+
+// Original returns the original text slice for this atomic constraint.
+func (c Constraint) Original() string {
+	return c.original
+}
+
+// Pos returns the 0-based start byte offset of this constraint in the input string.
+func (c Constraint) Pos() int {
+	return c.pos
+}
+
 // String returns the canonical string representation of this constraint.
 func (c Constraint) String() string {
-	switch c.Op {
+	switch c.op {
+	case opInvalid:
+		return ""
 	case OpWildcard:
-		if c.Version == nil {
+		if c.version == nil {
 			return "*"
 		}
-		if core := c.Version.coreString(); core != "" {
-			return core + ".*"
-		}
-		return ""
+		return c.version.String() + ".*"
 	case OpNotWildcard:
-		if c.Version == nil {
+		if c.version == nil {
 			return "!= *"
 		}
-		if core := c.Version.coreString(); core != "" {
-			return "!= " + core + ".*"
-		}
-		return "!="
+		return "!= " + c.version.String() + ".*"
 	default:
-		if s := c.Version.String(); s != "" {
-			return c.Op.String() + " " + s
-		}
-		return c.Op.String()
+		return c.op.String() + " " + c.version.String()
 	}
+}
+
+// MarshalText implements encoding.TextMarshaler for Constraint.
+func (c Constraint) MarshalText() ([]byte, error) {
+	return []byte(c.String()), nil
 }
 
 // Check reports whether v satisfies this single constraint using default CheckOptions.
@@ -103,25 +121,12 @@ func (c Constraint) Check(v *Version) bool {
 }
 
 // CheckWithOptions reports whether v satisfies this single constraint under opts.
-// Range upper bounds are computed from the current Op and Version so that manually
-// constructed or mutated Constraint copies always behave consistently.
 func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
-	if v == nil || v.segLen == 0 {
+	if c.op == opInvalid || v == nil || v.segLen == 0 {
 		return false
-	}
-	if c.Version == nil {
-		if c.Op != OpWildcard && c.Op != OpNotWildcard {
-			return false
-		}
-	} else if c.Version.segLen == 0 {
-		return false
-	}
-	if isRangeOp(c.Op) {
-		c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(c.Op, c.Version)
 	}
 	if !opts.IncludePrerelease && len(v.prerelease) > 0 {
-		if c.Op == OpWildcard || c.Op == OpNotWildcard ||
-			c.Version == nil || len(c.Version.prerelease) == 0 || !c.Version.CoreEqual(v) {
+		if c.version == nil || len(c.version.prerelease) == 0 || !c.version.CoreEqual(v) {
 			return false
 		}
 	}
@@ -129,30 +134,28 @@ func (c Constraint) CheckWithOptions(v *Version, opts CheckOptions) bool {
 }
 
 func (c *Constraint) matchRaw(v *Version) bool {
-	switch c.Op {
+	switch c.op {
 	case OpEqual:
-		return compareNonNil(v, c.Version) == 0
+		return compareNonNil(v, c.version) == 0
 	case OpNotEqual:
-		return compareNonNil(v, c.Version) != 0
+		return compareNonNil(v, c.version) != 0
 	case OpLessThan:
-		return compareNonNil(v, c.Version) < 0
+		return compareNonNil(v, c.version) < 0
 	case OpLessThanOrEqual:
-		return compareNonNil(v, c.Version) <= 0
+		return compareNonNil(v, c.version) <= 0
 	case OpGreaterThan:
-		return compareNonNil(v, c.Version) > 0
+		return compareNonNil(v, c.version) > 0
 	case OpGreaterThanOrEqual:
-		return compareNonNil(v, c.Version) >= 0
+		return compareNonNil(v, c.version) >= 0
 	case OpPessimistic, OpTilde, OpCaret:
-		if compareNonNil(v, c.Version) < 0 {
+		if compareNonNil(v, c.version) < 0 {
 			return false
 		}
 		return c.belowUpper(v)
 	case OpWildcard:
 		return c.matchWildcardRaw(v)
-	case OpNotWildcard:
+	default: // OpNotWildcard
 		return !c.matchWildcardRaw(v)
-	default:
-		return false
 	}
 }
 
@@ -179,10 +182,10 @@ func (c *Constraint) belowUpper(v *Version) bool {
 }
 
 func (c *Constraint) matchWildcardRaw(v *Version) bool {
-	if c.Version == nil {
+	if c.version == nil {
 		return true
 	}
-	if compareCoreNonNil(v, c.Version) < 0 {
+	if compareCoreNonNil(v, c.version) < 0 {
 		return false
 	}
 	return c.belowUpper(v)
@@ -213,10 +216,10 @@ func ParseConstraints(s string) (*Constraints, error) {
 
 // ParseConstraintsWithOptions parses a version constraint expression using custom ParseOptions.
 func ParseConstraintsWithOptions(s string, opts ParseOptions) (*Constraints, error) {
-	p := Parser{local: Lexer{input: s}, input: s, opts: opts}
+	p := parser{lex: lexer{input: s}, input: s, opts: opts}
 	p.advance()
 	p.advance()
-	return p.ParseConstraints()
+	return p.parseConstraints()
 }
 
 // MustParseConstraints parses a constraint expression using ParseConstraints and panics on error.
@@ -228,13 +231,11 @@ func MustParseConstraints(s string) *Constraints {
 	return c
 }
 
-// ParseConstraints parses a full constraint expression from the parser's token stream.
-func (p *Parser) ParseConstraints() (*Constraints, error) {
-	p.syncLexer()
-	startPos := p.cur.Pos
+// parseConstraints parses a full constraint expression from the parser's token stream.
+func (p *parser) parseConstraints() (*Constraints, error) {
 	p.skipSpaces()
-	if p.cur.Type == TokenEOF {
-		return nil, newParseError(p.input, p.cur.Pos, 0, ErrEmptyInput, "empty constraint expression")
+	if p.cur.typ == tokEOF {
+		return nil, newParseError(p.input, p.cur.pos, 0, ErrEmptyInput, "empty constraint expression")
 	}
 
 	groups := make([]constraintGroup, 0, 1)
@@ -246,31 +247,31 @@ func (p *Parser) ParseConstraints() (*Constraints, error) {
 		groups = append(groups, group)
 
 		p.skipSpaces()
-		if p.cur.Type == TokenOr {
-			orPos := p.cur.Pos
+		if p.cur.typ == tokOr {
+			orPos := p.cur.pos
 			p.advance()
 			p.skipSpaces()
-			if p.cur.Type == TokenEOF {
+			if p.cur.typ == tokEOF {
 				return nil, newParseError(p.input, orPos, 2, ErrSyntax, "expected constraint after '||'")
 			}
 			continue
 		}
-		if p.cur.Type != TokenEOF {
-			if p.cur.Type == TokenIllegal {
-				return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+		if p.cur.typ != tokEOF {
+			if p.cur.typ == tokIllegal {
+				return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 			}
-			return nil, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "expected ',' or '||' between constraints, got %q", p.cur.Literal)
+			return nil, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "expected ',' or '||' between constraints, got %q", p.cur.literal)
 		}
 		break
 	}
 
 	return &Constraints{
 		groups:   groups,
-		original: p.input[startPos:],
+		original: p.input,
 	}, nil
 }
 
-func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
+func (p *parser) parseConstraintGroup() (constraintGroup, error) {
 	g := constraintGroup{
 		items: make([]Constraint, 0, 2),
 	}
@@ -281,12 +282,12 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 			return constraintGroup{}, err
 		}
 
-		hadSpace := p.cur.Type == TokenSpace
+		hadSpace := p.cur.typ == tokSpace
 		p.skipSpaces()
 
 		// Hyphen range: "<lower> - <upper>" (spaces around '-' distinguish it from prereleases).
-		if hadSpace && p.cur.Type == TokenHyphen {
-			hyphenPos := p.cur.Pos
+		if hadSpace && p.cur.typ == tokHyphen {
+			hyphenPos := p.cur.pos
 			if explicitOp {
 				return constraintGroup{}, newParseError(p.input, hyphenPos, 1, ErrSyntax, "hyphen range cannot be combined with an explicit operator")
 			}
@@ -294,18 +295,18 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 				return constraintGroup{}, newParseError(p.input, hyphenPos, 1, ErrSyntax, "wildcard is not allowed in hyphen range")
 			}
 			p.advance()
-			if p.cur.Type == TokenEOF {
+			if p.cur.typ == tokEOF {
 				return constraintGroup{}, newParseError(p.input, hyphenPos, 1, ErrSyntax, "expected upper version after '-' in hyphen range")
 			}
-			if p.cur.Type == TokenIllegal {
-				return constraintGroup{}, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+			if p.cur.typ == tokIllegal {
+				return constraintGroup{}, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 			}
-			if p.cur.Type != TokenSpace {
-				return constraintGroup{}, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "expected whitespace after '-' in hyphen range")
+			if p.cur.typ != tokSpace {
+				return constraintGroup{}, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "expected whitespace after '-' in hyphen range")
 			}
 			p.skipSpaces()
 
-			upperPos := p.cur.Pos
+			upperPos := p.cur.pos
 			upperV, upperWild, err := p.parseVersionInStream(true)
 			if err != nil {
 				return constraintGroup{}, err
@@ -314,33 +315,33 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 				return constraintGroup{}, err
 			}
 			if upperWild {
-				return constraintGroup{}, newParseError(p.input, upperPos, p.cur.Pos-upperPos, ErrSyntax, "wildcard is not allowed in hyphen range")
+				return constraintGroup{}, newParseError(p.input, upperPos, p.cur.pos-upperPos, ErrSyntax, "wildcard is not allowed in hyphen range")
 			}
 
-			c.Op = OpGreaterThanOrEqual
+			c.op = OpGreaterThanOrEqual
 			upperC := Constraint{
-				Op:       OpLessThanOrEqual,
-				Version:  upperV,
-				Original: strings.TrimSpace(p.input[upperPos:p.cur.Pos]),
-				Pos:      upperPos,
+				op:       OpLessThanOrEqual,
+				version:  upperV,
+				original: strings.TrimSpace(p.input[upperPos:p.cur.pos]),
+				pos:      upperPos,
 			}
-			if len(c.Version.prerelease) > 0 || len(upperV.prerelease) > 0 {
+			if len(c.version.prerelease) > 0 || len(upperV.prerelease) > 0 {
 				g.hasPrerelease = true
 			}
 			g.items = append(g.items, c, upperC)
 			p.skipSpaces()
 		} else {
-			if c.Version != nil && len(c.Version.prerelease) > 0 {
+			if c.version != nil && len(c.version.prerelease) > 0 {
 				g.hasPrerelease = true
 			}
 			g.items = append(g.items, c)
 		}
 
-		if p.cur.Type == TokenComma {
-			commaPos := p.cur.Pos
+		if p.cur.typ == tokComma {
+			commaPos := p.cur.pos
 			p.advance()
 			p.skipSpaces()
-			if p.cur.Type == TokenEOF || p.cur.Type == TokenOr {
+			if p.cur.typ == tokEOF || p.cur.typ == tokOr {
 				return constraintGroup{}, newParseError(p.input, commaPos, 1, ErrSyntax, "expected constraint after ','")
 			}
 			continue
@@ -350,80 +351,80 @@ func (p *Parser) parseConstraintGroup() (constraintGroup, error) {
 	return g, nil
 }
 
-func (p *Parser) validateConstraintVersionEnd() error {
-	switch p.cur.Type {
-	case TokenSpace, TokenComma, TokenOr, TokenEOF:
+func (p *parser) validateConstraintVersionEnd() error {
+	switch p.cur.typ {
+	case tokSpace, tokComma, tokOr, tokEOF:
 		return nil
-	case TokenIllegal:
-		return newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+	case tokIllegal:
+		return newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 	default:
-		return newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected token %q in version", p.cur.Literal)
+		return newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected token %q in version", p.cur.literal)
 	}
 }
 
-func (p *Parser) parseSingleConstraint() (Constraint, bool, bool, error) {
-	startPos := p.cur.Pos
+func (p *parser) parseSingleConstraint() (Constraint, bool, bool, error) {
+	startPos := p.cur.pos
 	op := OpEqual
 	explicitOp := false
 	opLit := ""
 
-	switch p.cur.Type {
-	case TokenEq:
+	switch p.cur.typ {
+	case tokEq:
 		op = OpEqual
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenNeq:
+	case tokNeq:
 		op = OpNotEqual
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenLt:
+	case tokLt:
 		op = OpLessThan
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenLte:
+	case tokLte:
 		op = OpLessThanOrEqual
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenGt:
+	case tokGt:
 		op = OpGreaterThan
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenGte:
+	case tokGte:
 		op = OpGreaterThanOrEqual
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenPessimistic:
+	case tokPessimistic:
 		op = OpPessimistic
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenTilde:
+	case tokTilde:
 		op = OpTilde
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenCaret:
+	case tokCaret:
 		op = OpCaret
 		explicitOp = true
-		opLit = p.cur.Literal
+		opLit = p.cur.literal
 		p.advance()
-	case TokenComma, TokenOr:
-		return Constraint{}, false, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrSyntax, "unexpected %q before constraint", p.cur.Literal)
-	case TokenIllegal:
-		return Constraint{}, false, false, newParseError(p.input, p.cur.Pos, len(p.cur.Literal), ErrLexical, "unexpected character %q", p.cur.Literal)
+	case tokComma, tokOr:
+		return Constraint{}, false, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrSyntax, "unexpected %q before constraint", p.cur.literal)
+	case tokIllegal:
+		return Constraint{}, false, false, newParseError(p.input, p.cur.pos, len(p.cur.literal), ErrLexical, "unexpected character %q", p.cur.literal)
 	}
 
 	if explicitOp {
 		p.skipSpaces()
 	}
 
-	verPos := p.cur.Pos
+	verPos := p.cur.pos
 	v, isWildcard, err := p.parseVersionInStream(true)
 	if err != nil {
 		return Constraint{}, false, false, err
@@ -435,7 +436,7 @@ func (p *Parser) parseSingleConstraint() (Constraint, bool, bool, error) {
 		return Constraint{}, false, false, err
 	}
 
-	endPos := p.cur.Pos
+	endPos := p.cur.pos
 	raw := strings.TrimSpace(p.input[startPos:endPos])
 
 	if isWildcard {
@@ -450,17 +451,17 @@ func (p *Parser) parseSingleConstraint() (Constraint, bool, bool, error) {
 	}
 
 	c := Constraint{
-		Op:       op,
-		Version:  v,
-		Original: raw,
-		Pos:      startPos,
+		op:       op,
+		version:  v,
+		original: raw,
+		pos:      startPos,
 	}
 	c.upperBuf, c.upperExtra, c.hasUpper = computeUpperBound(op, v)
 	return c, explicitOp, isWildcard, nil
 }
 
 func computeUpperBound(op Operator, v *Version) ([4]uint64, []uint64, bool) {
-	if v == nil || v.segLen == 0 {
+	if v == nil {
 		return [4]uint64{}, nil, false
 	}
 	segLen := int(v.segLen)
@@ -526,9 +527,6 @@ func computeUpperBound(op Operator, v *Version) ([4]uint64, []uint64, bool) {
 // at idx with carry propagation to prevent uint64 overflow.
 // If incrementing overflows all segments back to index 0, it returns hasUpper=false (unbounded above).
 func bumpVersionSegment(v *Version, idx int) ([4]uint64, []uint64, bool) {
-	if idx < 0 || idx >= int(v.segLen) {
-		return [4]uint64{}, nil, false
-	}
 	for i := idx; i >= 0; i-- {
 		var cur uint64
 		if i < 4 {
@@ -590,7 +588,7 @@ func checkGroup(g *constraintGroup, v *Version, includePre bool) bool {
 		}
 		allowed := false
 		for i := range g.items {
-			cv := g.items[i].Version
+			cv := g.items[i].version
 			if cv != nil && len(cv.prerelease) > 0 && cv.CoreEqual(v) {
 				allowed = true
 				break
@@ -608,7 +606,8 @@ func checkGroup(g *constraintGroup, v *Version, includePre bool) bool {
 	return true
 }
 
-// Groups returns a deep copy of the parsed constraint groups (OR of AND-groups).
+// Groups returns a copy of the parsed constraint groups (OR of AND-groups).
+// Each returned Constraint is immutable and isolated from mutations.
 func (cs *Constraints) Groups() [][]Constraint {
 	if cs == nil || len(cs.groups) == 0 {
 		return nil
@@ -617,14 +616,7 @@ func (cs *Constraints) Groups() [][]Constraint {
 	for i := range cs.groups {
 		items := cs.groups[i].items
 		cp := make([]Constraint, len(items))
-		for j := range items {
-			cp[j] = Constraint{
-				Op:       items[j].Op,
-				Version:  items[j].Version.clone(),
-				Original: items[j].Original,
-				Pos:      items[j].Pos,
-			}
-		}
+		copy(cp, items)
 		out[i] = cp
 	}
 	return out

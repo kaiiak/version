@@ -98,8 +98,8 @@ func TestStressConcurrentParseAndCompare(t *testing.T) {
 			rng := rand.New(rand.NewSource(int64(1000 + id)))
 			for i := 0; i < itersPerWorker; i++ {
 				s := generateRandomVersionString(rng)
-				toks := Tokenize(s)
-				if len(toks) == 0 || toks[len(toks)-1].Type != TokenEOF {
+				toks := tokenize(s)
+				if len(toks) == 0 || toks[len(toks)-1].typ != tokEOF {
 					errCh <- fmt.Errorf("worker %d: invalid token stream for %q", id, s)
 					return
 				}
@@ -240,18 +240,18 @@ func TestStressAdversarialAndFuzzInputs(t *testing.T) {
 	}
 
 	checkInput := func(s string) {
-		toks := Tokenize(s)
+		toks := tokenize(s)
 		offset := 0
 		for _, tok := range toks {
-			if tok.Pos != offset {
-				t.Fatalf("lexer gap on %q: got pos %d, want %d", s, tok.Pos, offset)
+			if tok.pos != offset {
+				t.Fatalf("lexer gap on %q: got pos %d, want %d", s, tok.pos, offset)
 			}
-			offset = tok.End()
+			offset = tok.end()
 		}
 		if offset != len(s) {
 			t.Fatalf("lexer coverage mismatch on %q: end=%d, len=%d", s, offset, len(s))
 		}
-		if toks[len(toks)-1].Type != TokenEOF {
+		if toks[len(toks)-1].typ != tokEOF {
 			t.Fatalf("lexer missing EOF on %q", s)
 		}
 
